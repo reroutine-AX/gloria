@@ -9,5 +9,5 @@
 // ※ "service_role" / "secret" 키는 절대 여기에 넣지 마세요.
 window.GLORIA_CONFIG = {
   SUPABASE_URL: 'https://cumnaybyloppdwftvzcf.supabase.co',
-  SUPABASE_ANON_KEY: '',
+  SUPABASE_ANON_KEY: 'sb_publishable_KyJX4AnEEiYcVgKS0o9gcA_CdKX1FAN',
 };

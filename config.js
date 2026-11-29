@@ -8,6 +8,6 @@
 // 데이터는 PIN 로그인 후 서버 함수가 권한을 확인해야만 읽고 쓸 수 있습니다.
 // ※ "service_role" / "secret" 키는 절대 여기에 넣지 마세요.
 window.GLORIA_CONFIG = {
-  SUPABASE_URL: '',
+  SUPABASE_URL: 'https://cumnaybyloppdwftvzcf.supabase.co',
   SUPABASE_ANON_KEY: '',
 };

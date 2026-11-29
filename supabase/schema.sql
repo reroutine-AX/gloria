@@ -4,9 +4,12 @@
 -- 사용법: Supabase 대시보드 > SQL Editor 에 이 파일 전체를 붙여넣고 Run.
 --         여러 번 실행해도 안전하도록(재실행 가능) 작성되어 있습니다.
 --
--- 보안 구조
---  * 모든 데이터 테이블은 API로 노출되지 않는 `private` 스키마에 둡니다.
---  * 웹앱은 `public.gloria_*` 함수(RPC)만 호출할 수 있고, 각 함수가
+-- 구조
+--  * 모든 데이터 테이블과 내부 함수는 전용 `gloria` 스키마에 둡니다.
+--    (같은 Supabase 프로젝트의 다른 앱과 섞이지 않음)
+--  * `gloria` 스키마는 Data API(Exposed schemas)에 추가하지 않아도 됩니다.
+--    웹앱의 호출 창구는 `public.gloria_*` 함수(RPC)뿐이며, 이 함수들이 gloria 스키마의 데이터를 다룹니다.
+--  * 각 함수가
 --    로그인 토큰과 권한(파트장/관리자)을 서버에서 직접 확인합니다.
 --  * PIN은 bcrypt 해시로만 저장되며 코드·저장소에는 들어가지 않습니다.
 --    PIN 최초 설정은 docs/SETUP.md 의 안내대로 SQL Editor에서 직접 합니다.
@@ -15,15 +18,15 @@
 create schema if not exists extensions;
 create extension if not exists pgcrypto with schema extensions;
 
-create schema if not exists private;
-revoke all on schema private from public;
+create schema if not exists gloria;
+revoke all on schema gloria from public;
 do $$
 begin
   if exists (select 1 from pg_roles where rolname = 'anon') then
-    execute 'revoke all on schema private from anon';
+    execute 'revoke all on schema gloria from anon';
   end if;
   if exists (select 1 from pg_roles where rolname = 'authenticated') then
-    execute 'revoke all on schema private from authenticated';
+    execute 'revoke all on schema gloria from authenticated';
   end if;
 end $$;
 
@@ -32,23 +35,23 @@ end $$;
 -- ---------------------------------------------------------------------
 
 -- 설정값 (자동 일정 생성 시작일 등)
-create table if not exists private.settings (
+create table if not exists gloria.settings (
   key   text primary key,
   value text not null
 );
-insert into private.settings (key, value)
+insert into gloria.settings (key, value)
 values ('schedule_start', to_char((now() at time zone 'Asia/Seoul')::date, 'YYYY-MM-DD'))
 on conflict (key) do nothing;
 
 -- 역할별 PIN (해시만 저장)
-create table if not exists private.pins (
+create table if not exists gloria.pins (
   role       text primary key check (role in ('soprano', 'alto', 'tenor', 'bass', 'admin')),
   pin_hash   text not null,
   updated_at timestamptz not null default now()
 );
 
 -- 로그인 세션 토큰
-create table if not exists private.sessions (
+create table if not exists gloria.sessions (
   token      uuid primary key default gen_random_uuid(),
   role       text not null,
   created_at timestamptz not null default now(),
@@ -56,18 +59,18 @@ create table if not exists private.sessions (
 );
 
 -- 로그인 시도 기록 (PIN 무차별 대입 방지)
-create table if not exists private.login_attempts (
+create table if not exists gloria.login_attempts (
   id           bigint generated always as identity primary key,
   ip           text,
   role         text,
   success      boolean not null,
   attempted_at timestamptz not null default now()
 );
-create index if not exists login_attempts_ip_idx on private.login_attempts (ip, attempted_at);
-create index if not exists login_attempts_role_idx on private.login_attempts (role, attempted_at);
+create index if not exists login_attempts_ip_idx on gloria.login_attempts (ip, attempted_at);
+create index if not exists login_attempts_role_idx on gloria.login_attempts (role, attempted_at);
 
 -- 대원
-create table if not exists private.members (
+create table if not exists gloria.members (
   id         bigint generated always as identity primary key,
   name       text not null check (length(btrim(name)) between 1 and 30),
   part       text not null check (part in ('soprano', 'alto', 'tenor', 'bass')),
@@ -79,7 +82,7 @@ create table if not exists private.members (
 );
 
 -- 일정 (주일 오전/오후 연습은 자동 생성, special 은 특별 일정)
-create table if not exists private.events (
+create table if not exists gloria.events (
   id         bigint generated always as identity primary key,
   event_date date not null,
   kind       text not null check (kind in ('sunday_am', 'sunday_pm', 'special')),
@@ -89,49 +92,71 @@ create table if not exists private.events (
   created_at timestamptz not null default now()
 );
 create unique index if not exists events_sunday_uniq
-  on private.events (event_date, kind) where kind <> 'special';
-create index if not exists events_date_idx on private.events (event_date);
+  on gloria.events (event_date, kind) where kind <> 'special';
+create index if not exists events_date_idx on gloria.events (event_date);
 
 -- 출석 기록 (출석 = true, 결석 = false, 기록 없음 = 미체크)
-create table if not exists private.attendance (
-  event_id   bigint not null references private.events (id) on delete cascade,
-  member_id  bigint not null references private.members (id) on delete cascade,
+create table if not exists gloria.attendance (
+  event_id   bigint not null references gloria.events (id) on delete cascade,
+  member_id  bigint not null references gloria.members (id) on delete cascade,
   present    boolean not null,
   checked_by text,
   updated_at timestamptz not null default now(),
   primary key (event_id, member_id)
 );
-create index if not exists attendance_member_idx on private.attendance (member_id);
+create index if not exists attendance_member_idx on gloria.attendance (member_id);
 
-revoke all on all tables in schema private from public;
+-- 이중 잠금: API 역할에서 테이블 권한 제거 + RLS(정책 없음 = 외부 접근 전면 차단)
+-- 서버 함수는 테이블 소유자 권한으로 실행되므로 RLS 영향을 받지 않습니다.
+revoke all on all tables in schema gloria from public;
+revoke all on all sequences in schema gloria from public;
+do $$
+declare t record;
+begin
+  for t in select c.oid::regclass as rel from pg_class c join pg_namespace n on n.oid = c.relnamespace
+            where n.nspname = 'gloria' and c.relkind = 'r'
+  loop
+    execute format('alter table %s enable row level security', t.rel);
+  end loop;
+  if exists (select 1 from pg_roles where rolname = 'anon') then
+    execute 'revoke all on all tables in schema gloria from anon';
+    execute 'revoke all on all sequences in schema gloria from anon';
+    execute 'alter default privileges in schema gloria revoke all on tables from anon';
+  end if;
+  if exists (select 1 from pg_roles where rolname = 'authenticated') then
+    execute 'revoke all on all tables in schema gloria from authenticated';
+    execute 'revoke all on all sequences in schema gloria from authenticated';
+    execute 'alter default privileges in schema gloria revoke all on tables from authenticated';
+  end if;
+end $$;
 
 -- ---------------------------------------------------------------------
 -- 내부 도우미 함수 (API로 노출되지 않음)
 -- ---------------------------------------------------------------------
 
-create or replace function private.today()
+create or replace function gloria.today()
 returns date language sql stable
-set search_path = private, pg_temp
+set search_path = gloria, pg_temp
 as $$ select (now() at time zone 'Asia/Seoul')::date $$;
 
-create or replace function private.part_order(p text)
+create or replace function gloria.part_order(p text)
 returns int language sql immutable
-set search_path = private, pg_temp
+set search_path = gloria, pg_temp
 as $$ select case p when 'soprano' then 1 when 'alto' then 2 when 'tenor' then 3 when 'bass' then 4 else 9 end $$;
 
-create or replace function private.kind_order(k text)
+create or replace function gloria.kind_order(k text)
 returns int language sql immutable
-set search_path = private, pg_temp
+set search_path = gloria, pg_temp
 as $$ select case k when 'sunday_am' then 1 when 'sunday_pm' then 3 else 2 end $$;
 
 -- 토큰 확인 → 역할 반환
-create or replace function private.auth(p_token uuid)
+create or replace function gloria.auth(p_token uuid)
 returns text language plpgsql stable security definer
-set search_path = private, pg_temp
+set search_path = gloria, pg_temp
 as $$
 declare r text;
 begin
-  select s.role into r from private.sessions s
+  select s.role into r from gloria.sessions s
    where s.token = p_token and s.expires_at > now();
   if r is null then
     raise exception 'AUTH_REQUIRED';
@@ -139,20 +164,20 @@ begin
   return r;
 end $$;
 
-create or replace function private.auth_admin(p_token uuid)
+create or replace function gloria.auth_admin(p_token uuid)
 returns void language plpgsql stable security definer
-set search_path = private, pg_temp
+set search_path = gloria, pg_temp
 as $$
 begin
-  if private.auth(p_token) <> 'admin' then
+  if gloria.auth(p_token) <> 'admin' then
     raise exception 'ADMIN_ONLY';
   end if;
 end $$;
 
 -- 조회 가능한 파트 결정: 관리자는 요청한 파트(null=전체), 파트장은 자기 파트만
-create or replace function private.allowed_part(p_role text, p_part text)
+create or replace function gloria.allowed_part(p_role text, p_part text)
 returns text language plpgsql immutable
-set search_path = private, pg_temp
+set search_path = gloria, pg_temp
 as $$
 begin
   if p_role = 'admin' then
@@ -168,19 +193,19 @@ begin
 end $$;
 
 -- 매주 주일 오전/오후 연습 자동 생성 (시작일 ~ 오늘+8주 범위 안에서만)
-create or replace function private.ensure_sundays(p_from date, p_to date)
+create or replace function gloria.ensure_sundays(p_from date, p_to date)
 returns void language plpgsql security definer
-set search_path = private, pg_temp
+set search_path = gloria, pg_temp
 as $$
 declare
-  v_start date := (select value::date from private.settings where key = 'schedule_start');
-  s date := greatest(p_from, coalesce(v_start, private.today()));
-  e date := least(p_to, private.today() + 56);
+  v_start date := (select value::date from gloria.settings where key = 'schedule_start');
+  s date := greatest(p_from, coalesce(v_start, gloria.today()));
+  e date := least(p_to, gloria.today() + 56);
 begin
   if s is null or e is null or s > e then
     return;
   end if;
-  insert into private.events (event_date, kind, title)
+  insert into gloria.events (event_date, kind, title)
   select d::date, k.kind, k.title
     from generate_series(s, e, interval '1 day') d
    cross join (values ('sunday_am', '주일 오전 연습'), ('sunday_pm', '주일 오후 연습')) k(kind, title)
@@ -188,10 +213,10 @@ begin
   on conflict (event_date, kind) where kind <> 'special' do nothing;
 end $$;
 
--- PIN 설정 (SQL Editor 에서 최초 설정 시 직접 호출: select private.set_pin('admin', '123456');)
-create or replace function private.set_pin(p_role text, p_pin text)
+-- PIN 설정 (SQL Editor 에서 최초 설정 시 직접 호출: select gloria.set_pin('admin', '123456');)
+create or replace function gloria.set_pin(p_role text, p_pin text)
 returns text language plpgsql security definer
-set search_path = private, pg_temp
+set search_path = gloria, pg_temp
 as $$
 begin
   if p_role not in ('soprano', 'alto', 'tenor', 'bass', 'admin') then
@@ -200,11 +225,11 @@ begin
   if p_pin is null or p_pin !~ '^[0-9]{4,8}$' then
     raise exception 'BAD_PIN_FORMAT';
   end if;
-  insert into private.pins (role, pin_hash, updated_at)
+  insert into gloria.pins (role, pin_hash, updated_at)
   values (p_role, extensions.crypt(p_pin, extensions.gen_salt('bf', 8)), now())
   on conflict (role) do update set pin_hash = excluded.pin_hash, updated_at = now();
   -- PIN이 바뀌면 해당 역할의 기존 로그인은 모두 해제
-  delete from private.sessions where role = p_role;
+  delete from gloria.sessions where role = p_role;
   return 'OK: ' || p_role;
 end $$;
 
@@ -215,7 +240,7 @@ end $$;
 -- 로그인: 역할 + PIN → 토큰
 create or replace function public.gloria_login(p_role text, p_pin text)
 returns json language plpgsql volatile security definer
-set search_path = private, pg_temp
+set search_path = gloria, pg_temp
 as $$
 declare
   v_headers json;
@@ -237,25 +262,25 @@ begin
     'unknown');
 
   -- 오래된 기록 정리
-  delete from private.login_attempts where attempted_at < now() - interval '1 day';
-  delete from private.sessions where expires_at < now();
+  delete from gloria.login_attempts where attempted_at < now() - interval '1 day';
+  delete from gloria.sessions where expires_at < now();
 
-  select count(*) into v_fail_ip from private.login_attempts
+  select count(*) into v_fail_ip from gloria.login_attempts
    where ip = v_ip and not success and attempted_at > now() - interval '10 minutes';
-  select count(*) into v_fail_role from private.login_attempts
+  select count(*) into v_fail_role from gloria.login_attempts
    where role = p_role and not success and attempted_at > now() - interval '10 minutes';
   if v_fail_ip >= 5 or v_fail_role >= 20 then
     return json_build_object('ok', false, 'error', 'LOCKED');
   end if;
 
-  select pin_hash into v_hash from private.pins where role = p_role;
+  select pin_hash into v_hash from gloria.pins where role = p_role;
   if v_hash is null or p_pin is null or extensions.crypt(p_pin, v_hash) <> v_hash then
-    insert into private.login_attempts (ip, role, success) values (v_ip, left(p_role, 20), false);
+    insert into gloria.login_attempts (ip, role, success) values (v_ip, left(p_role, 20), false);
     return json_build_object('ok', false, 'error', 'BAD_PIN');
   end if;
 
-  insert into private.login_attempts (ip, role, success) values (v_ip, p_role, true);
-  insert into private.sessions (role, expires_at)
+  insert into gloria.login_attempts (ip, role, success) values (v_ip, p_role, true);
+  insert into gloria.sessions (role, expires_at)
   values (p_role, now() + interval '30 days')
   returning token into v_token;
 
@@ -264,33 +289,33 @@ end $$;
 
 create or replace function public.gloria_logout(p_token uuid)
 returns void language sql volatile security definer
-set search_path = private, pg_temp
-as $$ delete from private.sessions where token = p_token $$;
+set search_path = gloria, pg_temp
+as $$ delete from gloria.sessions where token = p_token $$;
 
 create or replace function public.gloria_me(p_token uuid)
 returns json language plpgsql stable security definer
-set search_path = private, pg_temp
+set search_path = gloria, pg_temp
 as $$
 begin
-  return json_build_object('role', private.auth(p_token), 'today', private.today());
+  return json_build_object('role', gloria.auth(p_token), 'today', gloria.today());
 end $$;
 
 -- 일정 목록 (+ 파트별 체크 현황)
 create or replace function public.gloria_events(p_token uuid, p_from date, p_to date)
 returns json language plpgsql volatile security definer
-set search_path = private, pg_temp
+set search_path = gloria, pg_temp
 as $$
 declare
-  v_role text := private.auth(p_token);
-  v_part text := private.allowed_part(v_role, null);
+  v_role text := gloria.auth(p_token);
+  v_part text := gloria.allowed_part(v_role, null);
 begin
   if p_from is null or p_to is null or p_to < p_from or p_to - p_from > 400 then
     raise exception 'BAD_RANGE';
   end if;
-  perform private.ensure_sundays(p_from, p_to);
+  perform gloria.ensure_sundays(p_from, p_to);
 
   return coalesce((
-    select json_agg(row_to_json(x) order by x.event_date, private.kind_order(x.kind), x.id)
+    select json_agg(row_to_json(x) order by x.event_date, gloria.kind_order(x.kind), x.id)
       from (
         select e.id, e.event_date, e.kind, e.title, e.cancelled, e.memo,
                (select coalesce(json_object_agg(c.part, json_build_object(
@@ -300,14 +325,14 @@ begin
                            count(*) as eligible,
                            count(a.member_id) as checked,
                            count(*) filter (where a.present) as present
-                      from private.members m
-                      left join private.attendance a on a.event_id = e.id and a.member_id = m.id
+                      from gloria.members m
+                      left join gloria.attendance a on a.event_id = e.id and a.member_id = m.id
                      where m.start_date <= e.event_date
                        and (m.end_date is null or m.end_date >= e.event_date)
                        and (v_part is null or m.part = v_part)
                      group by m.part
                   ) c) as parts
-          from private.events e
+          from gloria.events e
          where e.event_date between p_from and p_to
       ) x
   ), '[]'::json);
@@ -316,14 +341,14 @@ end $$;
 -- 특정 일정의 출석 명단
 create or replace function public.gloria_roster(p_token uuid, p_event_id bigint, p_part text)
 returns json language plpgsql stable security definer
-set search_path = private, pg_temp
+set search_path = gloria, pg_temp
 as $$
 declare
-  v_role text := private.auth(p_token);
-  v_part text := private.allowed_part(v_role, p_part);
-  ev private.events;
+  v_role text := gloria.auth(p_token);
+  v_part text := gloria.allowed_part(v_role, p_part);
+  ev gloria.events;
 begin
-  select * into ev from private.events where id = p_event_id;
+  select * into ev from gloria.events where id = p_event_id;
   if not found then
     raise exception 'NO_EVENT';
   end if;
@@ -331,12 +356,12 @@ begin
   return json_build_object(
     'event', json_build_object('id', ev.id, 'event_date', ev.event_date, 'kind', ev.kind,
                                'title', ev.title, 'cancelled', ev.cancelled, 'memo', ev.memo),
-    'editable', (not ev.cancelled and ev.event_date <= private.today()),
+    'editable', (not ev.cancelled and ev.event_date <= gloria.today()),
     'members', coalesce((
       select json_agg(json_build_object('id', m.id, 'name', m.name, 'part', m.part, 'present', a.present)
-                      order by private.part_order(m.part), m.name, m.id)
-        from private.members m
-        left join private.attendance a on a.event_id = ev.id and a.member_id = m.id
+                      order by gloria.part_order(m.part), m.name, m.id)
+        from gloria.members m
+        left join gloria.attendance a on a.event_id = ev.id and a.member_id = m.id
        where m.start_date <= ev.event_date
          and (m.end_date is null or m.end_date >= ev.event_date)
          and (v_part is null or m.part = v_part)
@@ -346,24 +371,24 @@ end $$;
 -- 출석 저장: p_items = [{"member_id": 1, "present": true|false|null}, ...]
 create or replace function public.gloria_save_attendance(p_token uuid, p_event_id bigint, p_items jsonb)
 returns json language plpgsql volatile security definer
-set search_path = private, pg_temp
+set search_path = gloria, pg_temp
 as $$
 declare
-  v_role text := private.auth(p_token);
-  ev private.events;
+  v_role text := gloria.auth(p_token);
+  ev gloria.events;
   it jsonb;
-  m private.members;
+  m gloria.members;
   v_present boolean;
   v_saved int := 0;
 begin
-  select * into ev from private.events where id = p_event_id;
+  select * into ev from gloria.events where id = p_event_id;
   if not found then
     raise exception 'NO_EVENT';
   end if;
   if ev.cancelled then
     raise exception 'EVENT_CANCELLED';
   end if;
-  if ev.event_date > private.today() then
+  if ev.event_date > gloria.today() then
     raise exception 'FUTURE_EVENT';
   end if;
   if jsonb_typeof(p_items) <> 'array' or jsonb_array_length(p_items) > 200 then
@@ -371,7 +396,7 @@ begin
   end if;
 
   for it in select * from jsonb_array_elements(p_items) loop
-    select * into m from private.members where id = (it ->> 'member_id')::bigint;
+    select * into m from gloria.members where id = (it ->> 'member_id')::bigint;
     if not found then
       raise exception 'NO_MEMBER';
     end if;
@@ -384,9 +409,9 @@ begin
 
     v_present := case jsonb_typeof(it -> 'present') when 'boolean' then (it ->> 'present')::boolean else null end;
     if v_present is null then
-      delete from private.attendance where event_id = ev.id and member_id = m.id;
+      delete from gloria.attendance where event_id = ev.id and member_id = m.id;
     else
-      insert into private.attendance (event_id, member_id, present, checked_by, updated_at)
+      insert into gloria.attendance (event_id, member_id, present, checked_by, updated_at)
       values (ev.id, m.id, v_present, v_role, now())
       on conflict (event_id, member_id)
       do update set present = excluded.present, checked_by = excluded.checked_by, updated_at = now();
@@ -400,29 +425,29 @@ end $$;
 -- 출석률 통계 (개인별·파트별·월별). 시작일 이전·탈퇴일 이후·취소된 일정·미래 일정은 제외
 create or replace function public.gloria_stats(p_token uuid, p_from date, p_to date, p_part text)
 returns json language plpgsql volatile security definer
-set search_path = private, pg_temp
+set search_path = gloria, pg_temp
 as $$
 declare
-  v_role text := private.auth(p_token);
-  v_part text := private.allowed_part(v_role, p_part);
+  v_role text := gloria.auth(p_token);
+  v_part text := gloria.allowed_part(v_role, p_part);
   v_to date;
   result json;
 begin
   if p_from is null or p_to is null or p_to < p_from or p_to - p_from > 800 then
     raise exception 'BAD_RANGE';
   end if;
-  v_to := least(p_to, private.today());
-  perform private.ensure_sundays(p_from, v_to);
+  v_to := least(p_to, gloria.today());
+  perform gloria.ensure_sundays(p_from, v_to);
 
   with ev as (
     select e.id, e.event_date
-      from private.events e
+      from gloria.events e
      where not e.cancelled and e.event_date between p_from and v_to
   ), elig as (
     select m.id as member_id, m.name, m.part, m.start_date, m.end_date, ev.event_date, a.present
-      from private.members m
+      from gloria.members m
       join ev on ev.event_date >= m.start_date and (m.end_date is null or ev.event_date <= m.end_date)
-      left join private.attendance a on a.event_id = ev.id and a.member_id = m.id
+      left join gloria.attendance a on a.event_id = ev.id and a.member_id = m.id
      where v_part is null or m.part = v_part
   )
   select json_build_object(
@@ -430,7 +455,7 @@ begin
     'to', v_to,
     'event_count', (select count(*) from ev),
     'members', coalesce((
-      select json_agg(row_to_json(t) order by private.part_order(t.part), t.name)
+      select json_agg(row_to_json(t) order by gloria.part_order(t.part), t.name)
         from (
           select member_id as id, name, part, start_date, end_date,
                  count(*) as eligible,
@@ -441,7 +466,7 @@ begin
            group by member_id, name, part, start_date, end_date
         ) t), '[]'::json),
     'parts', coalesce((
-      select json_agg(row_to_json(t) order by private.part_order(t.part))
+      select json_agg(row_to_json(t) order by gloria.part_order(t.part))
         from (
           select part,
                  count(distinct member_id) as members,
@@ -453,7 +478,7 @@ begin
            group by part
         ) t), '[]'::json),
     'months', coalesce((
-      select json_agg(row_to_json(t) order by t.month, private.part_order(t.part))
+      select json_agg(row_to_json(t) order by t.month, gloria.part_order(t.part))
         from (
           select to_char(event_date, 'YYYY-MM') as month, part,
                  count(*) as eligible,
@@ -472,31 +497,31 @@ end $$;
 
 create or replace function public.gloria_members(p_token uuid)
 returns json language plpgsql stable security definer
-set search_path = private, pg_temp
+set search_path = gloria, pg_temp
 as $$
 begin
-  perform private.auth_admin(p_token);
+  perform gloria.auth_admin(p_token);
   return coalesce((
     select json_agg(json_build_object('id', id, 'name', name, 'part', part, 'start_date', start_date,
                                       'end_date', end_date, 'memo', memo)
-                    order by private.part_order(part), name, id)
-      from private.members), '[]'::json);
+                    order by gloria.part_order(part), name, id)
+      from gloria.members), '[]'::json);
 end $$;
 
 create or replace function public.gloria_member_save(
   p_token uuid, p_id bigint, p_name text, p_part text, p_start date, p_end date, p_memo text)
 returns json language plpgsql volatile security definer
-set search_path = private, pg_temp
+set search_path = gloria, pg_temp
 as $$
 declare v_id bigint;
 begin
-  perform private.auth_admin(p_token);
+  perform gloria.auth_admin(p_token);
   if p_id is null then
-    insert into private.members (name, part, start_date, end_date, memo)
-    values (btrim(p_name), p_part, coalesce(p_start, private.today()), p_end, nullif(btrim(p_memo), ''))
+    insert into gloria.members (name, part, start_date, end_date, memo)
+    values (btrim(p_name), p_part, coalesce(p_start, gloria.today()), p_end, nullif(btrim(p_memo), ''))
     returning id into v_id;
   else
-    update private.members
+    update gloria.members
        set name = btrim(p_name), part = p_part, start_date = coalesce(p_start, start_date),
            end_date = p_end, memo = nullif(btrim(p_memo), '')
      where id = p_id
@@ -510,30 +535,30 @@ end $$;
 
 create or replace function public.gloria_member_delete(p_token uuid, p_id bigint)
 returns void language plpgsql volatile security definer
-set search_path = private, pg_temp
+set search_path = gloria, pg_temp
 as $$
 begin
-  perform private.auth_admin(p_token);
-  delete from private.members where id = p_id;
+  perform gloria.auth_admin(p_token);
+  delete from gloria.members where id = p_id;
 end $$;
 
 -- 일괄 등록: p_rows = [{"name":"홍길동","part":"tenor","start_date":"2026-01-01"}, ...]
 create or replace function public.gloria_members_import(p_token uuid, p_rows jsonb)
 returns json language plpgsql volatile security definer
-set search_path = private, pg_temp
+set search_path = gloria, pg_temp
 as $$
 declare
   r jsonb;
   n int := 0;
 begin
-  perform private.auth_admin(p_token);
+  perform gloria.auth_admin(p_token);
   if jsonb_typeof(p_rows) <> 'array' or jsonb_array_length(p_rows) > 300 then
     raise exception 'BAD_ITEMS';
   end if;
   for r in select * from jsonb_array_elements(p_rows) loop
-    insert into private.members (name, part, start_date, end_date, memo)
+    insert into gloria.members (name, part, start_date, end_date, memo)
     values (btrim(r ->> 'name'), r ->> 'part',
-            coalesce(nullif(r ->> 'start_date', '')::date, private.today()),
+            coalesce(nullif(r ->> 'start_date', '')::date, gloria.today()),
             nullif(r ->> 'end_date', '')::date,
             nullif(btrim(r ->> 'memo'), ''));
     n := n + 1;
@@ -547,26 +572,26 @@ end $$;
 create or replace function public.gloria_event_save(
   p_token uuid, p_id bigint, p_date date, p_title text, p_memo text)
 returns json language plpgsql volatile security definer
-set search_path = private, pg_temp
+set search_path = gloria, pg_temp
 as $$
 declare
   v_id bigint;
   v_kind text;
 begin
-  perform private.auth_admin(p_token);
+  perform gloria.auth_admin(p_token);
   if p_id is null then
     if p_date is null then
       raise exception 'BAD_DATE';
     end if;
-    insert into private.events (event_date, kind, title, memo)
+    insert into gloria.events (event_date, kind, title, memo)
     values (p_date, 'special', btrim(p_title), nullif(btrim(p_memo), ''))
     returning id into v_id;
   else
-    select kind into v_kind from private.events where id = p_id;
+    select kind into v_kind from gloria.events where id = p_id;
     if v_kind is null then
       raise exception 'NO_EVENT';
     end if;
-    update private.events
+    update gloria.events
        set title = btrim(p_title),
            memo = nullif(btrim(p_memo), ''),
            -- 주일 정기 연습은 날짜를 바꾸지 않음(자동 생성 규칙 유지)
@@ -579,11 +604,11 @@ end $$;
 
 create or replace function public.gloria_event_set_cancelled(p_token uuid, p_id bigint, p_cancelled boolean)
 returns void language plpgsql volatile security definer
-set search_path = private, pg_temp
+set search_path = gloria, pg_temp
 as $$
 begin
-  perform private.auth_admin(p_token);
-  update private.events set cancelled = coalesce(p_cancelled, false) where id = p_id;
+  perform gloria.auth_admin(p_token);
+  update gloria.events set cancelled = coalesce(p_cancelled, false) where id = p_id;
   if not found then
     raise exception 'NO_EVENT';
   end if;
@@ -592,60 +617,60 @@ end $$;
 -- 특별 일정만 삭제 가능 (주일 정기 연습은 '취소'로 처리)
 create or replace function public.gloria_event_delete(p_token uuid, p_id bigint)
 returns void language plpgsql volatile security definer
-set search_path = private, pg_temp
+set search_path = gloria, pg_temp
 as $$
 declare v_kind text;
 begin
-  perform private.auth_admin(p_token);
-  select kind into v_kind from private.events where id = p_id;
+  perform gloria.auth_admin(p_token);
+  select kind into v_kind from gloria.events where id = p_id;
   if v_kind is null then
     raise exception 'NO_EVENT';
   end if;
   if v_kind <> 'special' then
     raise exception 'ONLY_SPECIAL';
   end if;
-  delete from private.events where id = p_id;
+  delete from gloria.events where id = p_id;
 end $$;
 
 -- ===== 관리자 전용: 설정 =====
 
 create or replace function public.gloria_settings(p_token uuid)
 returns json language plpgsql stable security definer
-set search_path = private, pg_temp
+set search_path = gloria, pg_temp
 as $$
 begin
-  perform private.auth_admin(p_token);
+  perform gloria.auth_admin(p_token);
   return json_build_object(
-    'schedule_start', (select value from private.settings where key = 'schedule_start'),
-    'pins', coalesce((select json_object_agg(role, updated_at) from private.pins), '{}'::json));
+    'schedule_start', (select value from gloria.settings where key = 'schedule_start'),
+    'pins', coalesce((select json_object_agg(role, updated_at) from gloria.pins), '{}'::json));
 end $$;
 
 create or replace function public.gloria_set_schedule_start(p_token uuid, p_date date)
 returns void language plpgsql volatile security definer
-set search_path = private, pg_temp
+set search_path = gloria, pg_temp
 as $$
 begin
-  perform private.auth_admin(p_token);
+  perform gloria.auth_admin(p_token);
   if p_date is null then
     raise exception 'BAD_DATE';
   end if;
-  insert into private.settings (key, value) values ('schedule_start', to_char(p_date, 'YYYY-MM-DD'))
+  insert into gloria.settings (key, value) values ('schedule_start', to_char(p_date, 'YYYY-MM-DD'))
   on conflict (key) do update set value = excluded.value;
 end $$;
 
 create or replace function public.gloria_set_pin(p_token uuid, p_role text, p_pin text)
 returns void language plpgsql volatile security definer
-set search_path = private, pg_temp
+set search_path = gloria, pg_temp
 as $$
 begin
-  perform private.auth_admin(p_token);
-  perform private.set_pin(p_role, p_pin);
+  perform gloria.auth_admin(p_token);
+  perform gloria.set_pin(p_role, p_pin);
 end $$;
 
 -- ---------------------------------------------------------------------
 -- 권한: 내부 함수는 막고, 공개 API 함수만 anon(웹앱)에게 허용
 -- ---------------------------------------------------------------------
-revoke all on all functions in schema private from public;
+revoke all on all functions in schema gloria from public;
 
 do $$
 declare f record;

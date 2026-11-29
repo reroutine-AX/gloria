@@ -1,22 +1,27 @@
 # 설치·배포 안내 (처음 한 번만)
 
-전체 흐름: **① Supabase 준비 → ② 관리자 PIN 설정 → ③ config.js 입력 → ④ GitHub Pages 켜기 → ⑤ 앱에서 대원·PIN 등록**
+전체 흐름: **① Supabase에 gloria 스키마 만들기 → ② 관리자 PIN 설정 → ③ config.js 입력 → ④ GitHub Pages 켜기 → ⑤ 앱에서 대원·PIN 등록**
 
 예상 소요 시간: 약 20~30분
 
 ---
 
-## ① Supabase 프로젝트 준비
+## ① Supabase에 gloria 스키마 만들기
 
-1. <https://supabase.com/dashboard> 에 로그인 → **New project**
-   - Name: `gloria` (자유)
-   - Region: **Northeast Asia (Seoul)** 권장
-   - Database Password: 아무 강한 비밀번호 (앱에서는 쓰지 않음, 따로 보관)
-   - ⚠️ 무료 요금제는 **동시에 활성화된 프로젝트가 2개까지**입니다. 이미 2개가 활성 상태라면 하나를 일시정지(Pause)해야 새로 만들 수 있습니다.
-2. 프로젝트가 만들어지면 왼쪽 메뉴 **SQL Editor** → **New query**
-3. 저장소의 [`supabase/schema.sql`](../supabase/schema.sql) 내용을 **전부 복사해 붙여넣고 Run**
+기존 Supabase 프로젝트(`cumnaybyloppdwftvzcf`) 안에 **`gloria` 전용 스키마**를 만들어 사용합니다.
+같은 프로젝트의 다른 데이터와 섞이지 않고, 새 프로젝트를 만들 필요도 없습니다.
+
+1. <https://supabase.com/dashboard/project/cumnaybyloppdwftvzcf/sql/new> (SQL Editor) 접속
+2. 저장소의 [`supabase/schema.sql`](../supabase/schema.sql) 내용을 **전부 복사해 붙여넣고 Run**
    - "Success. No rows returned" 가 나오면 성공입니다.
+   - 실행하면 `gloria` 스키마(테이블 7개 + 내부 함수)와, 웹앱이 호출하는 `public.gloria_*` 함수 17개가 만들어집니다.
    - 나중에 앱을 업데이트할 때도 같은 파일을 다시 실행하면 됩니다(기존 데이터 유지).
+3. **Data API 설정(Exposed schemas)에 `gloria`를 추가할 필요는 없습니다.** 추가하지 않는 편이 더 안전합니다.
+   (웹앱은 `public.gloria_*` 함수만 호출하고, 그 함수가 서버 안에서 gloria 스키마의 데이터를 다룹니다.)
+
+> 실행 전 확인: 이 프로젝트에 이미 `gloria` 라는 이름의 스키마가 다른 용도로 있다면 먼저 알려 주세요.
+> (없으면 새로 만들어지므로 신경 쓰지 않아도 됩니다.)
+> 확인 SQL: `select schema_name from information_schema.schemata where schema_name = 'gloria';`
 
 ## ② 관리자 PIN 설정 (SQL Editor에서 1회)
 
@@ -24,13 +29,13 @@ PIN은 코드에 넣지 않고, 서버에 **암호화(해시)된 형태로만** 
 SQL Editor에서 아래 한 줄을 **본인이 정한 숫자로 바꿔서** 실행하세요. (숫자 4~8자리, **6자리 이상 권장**)
 
 ```sql
-select private.set_pin('admin', '여기에_관리자PIN');
+select gloria.set_pin('admin', '여기에_관리자PIN');
 ```
 
 - 결과에 `OK: admin` 이 나오면 완료.
 - 실행한 뒤에는 SQL Editor 탭의 내용을 지워 두세요(PIN이 화면/기록에 남지 않도록).
 - 파트장 PIN(소프라노·알토·테너·베이스)은 앱에 관리자로 로그인한 뒤 **설정 탭**에서 정하는 것이 편합니다.
-  SQL로 하려면: `select private.set_pin('soprano', '…');` (`alto`, `tenor`, `bass` 동일)
+  SQL로 하려면: `select gloria.set_pin('soprano', '…');` (`alto`, `tenor`, `bass` 동일)
 
 ### 자동 일정 시작일 (선택)
 
@@ -41,13 +46,13 @@ select private.set_pin('admin', '여기에_관리자PIN');
 
 1. Supabase 대시보드 → **Project Settings → API Keys** (또는 Data API)
 2. 다음 두 값을 복사합니다.
-   - **Project URL** (예: `https://abcdefgh.supabase.co`)
+   - **Project URL**: `https://cumnaybyloppdwftvzcf.supabase.co` (config.js에 이미 입력해 둠)
    - **Publishable key** (`sb_publishable_…`) — 없으면 Legacy 탭의 **anon public** 키
-3. 저장소의 [`config.js`](../config.js) 를 열어 입력 후 커밋합니다.
+3. 저장소의 [`config.js`](../config.js) 를 열어 **SUPABASE_ANON_KEY** 만 입력 후 커밋합니다.
 
 ```js
 window.GLORIA_CONFIG = {
-  SUPABASE_URL: 'https://abcdefgh.supabase.co',
+  SUPABASE_URL: 'https://cumnaybyloppdwftvzcf.supabase.co',
   SUPABASE_ANON_KEY: 'sb_publishable_xxxxxxxx',
 };
 ```
@@ -103,7 +108,7 @@ Supabase 무료 요금제는 **약 1주일 동안 사용이 없으면 프로젝�
 | 증상 | 해결 |
 |---|---|
 | "서버 연결 설정이 필요합니다" | config.js 값을 입력하고 커밋했는지 확인 |
-| "서버 설정이 끝나지 않았습니다" | schema.sql 을 SQL Editor에서 실행했는지 확인 |
+| "서버 설정이 끝나지 않았습니다" | schema.sql 을 SQL Editor에서 실행했는지 확인 (실행 직후라면 1~2분 뒤 다시 시도) |
 | "PIN이 올바르지 않습니다" | PIN 재설정: 관리자 → 설정 탭 / 관리자 PIN 분실 시 ②의 SQL 다시 실행 |
 | "잠시 잠겼습니다" | 같은 곳에서 10분 안에 5번 틀리면 10분간 잠김. 기다렸다가 다시 시도 |
 | 앱이 예전 화면 그대로 | 앱을 완전히 닫았다가 다시 열기(새 버전은 다음 실행 때 반영) |

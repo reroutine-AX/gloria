@@ -1,0 +1,947 @@
+/* 세한교회 글로리아 찬양대 출석체크 웹앱
+ * - 데이터는 Supabase 의 public.gloria_* 함수(RPC)로만 주고받습니다.
+ * - 명단·PIN 등 개인정보는 이 코드에 들어 있지 않습니다.
+ */
+'use strict';
+
+(() => {
+  const CFG = window.GLORIA_CONFIG || {};
+  const PARTS = [['soprano', '소프라노'], ['alto', '알토'], ['tenor', '테너'], ['bass', '베이스']];
+  const PART_NAME = Object.fromEntries(PARTS);
+  const ROLE_NAME = { ...PART_NAME, admin: '관리자' };
+  const PART_ALIAS = {
+    '소프라노': 'soprano', '소프': 'soprano', s: 'soprano', soprano: 'soprano',
+    '알토': 'alto', a: 'alto', alto: 'alto',
+    '테너': 'tenor', t: 'tenor', tenor: 'tenor',
+    '베이스': 'bass', b: 'bass', bass: 'bass',
+  };
+  const SPECIAL_PRESETS = ['새벽예배', '금요예배', '성탄예배', '송구영신예배', '부흥회', '특별연습'];
+  const WEEK = ['일', '월', '화', '수', '목', '금', '토'];
+  const STORE_KEY = 'gloria.session.v1';
+
+  const ERR = {
+    AUTH_REQUIRED: '로그인이 만료되었습니다. 다시 로그인해 주세요.',
+    ADMIN_ONLY: '관리자만 사용할 수 있는 기능입니다.',
+    FORBIDDEN: '권한이 없습니다.',
+    EVENT_CANCELLED: '취소된 일정에는 출석을 기록할 수 없습니다.',
+    FUTURE_EVENT: '아직 진행되지 않은 일정입니다.',
+    NOT_ACTIVE_MEMBER: '이 일정 날짜에 활동 중인 대원이 아닙니다.',
+    NO_EVENT: '일정을 찾을 수 없습니다.',
+    NO_MEMBER: '대원을 찾을 수 없습니다.',
+    ONLY_SPECIAL: '주일 정기 연습은 삭제할 수 없습니다. 대신 "취소"를 사용하세요.',
+    BAD_PIN_FORMAT: 'PIN은 숫자 4~8자리여야 합니다.',
+    BAD_RANGE: '기간이 올바르지 않습니다.',
+    BAD_ITEMS: '입력 데이터가 올바르지 않습니다.',
+    BAD_DATE: '날짜를 입력해 주세요.',
+    BAD_PART: '파트가 올바르지 않습니다.',
+    BAD_ROLE: '역할이 올바르지 않습니다.',
+    BAD_PIN: 'PIN이 올바르지 않습니다.',
+    LOCKED: '로그인 실패가 많아 잠시 잠겼습니다. 10분 후 다시 시도해 주세요.',
+  };
+
+  // ------------------------------------------------------------------
+  // 상태
+  // ------------------------------------------------------------------
+  const S = {
+    token: null,
+    role: null,
+    tab: 'check',
+    // 출석체크
+    events: [],
+    eventId: null,
+    part: null,          // 관리자: null = 전체
+    roster: null,
+    draft: new Map(),    // member_id -> true/false/null (변경분)
+    // 통계
+    statPreset: 'month',
+    statFrom: null,
+    statTo: null,
+    statPart: null,
+    statSort: 'part',
+    // 대원
+    memberPart: null,
+    memberShowEnded: false,
+    memberQuery: '',
+    // 일정
+    month: null,
+  };
+
+  // ------------------------------------------------------------------
+  // 유틸
+  // ------------------------------------------------------------------
+  const $ = (sel) => document.querySelector(sel);
+
+  function h(tag, props, ...kids) {
+    const el = document.createElement(tag);
+    for (const c of kids.flat(Infinity)) {
+      if (c == null || c === false) continue;
+      el.append(c instanceof Node ? c : String(c));
+    }
+    if (props) {
+      for (const [k, v] of Object.entries(props)) {
+        if (v == null || v === false) continue;
+        if (k === 'class') el.className = v;
+        else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
+        else if (k === 'value' || k === 'checked' || k === 'disabled' || k === 'selected') el[k] = v;
+        else el.setAttribute(k, v === true ? '' : v);
+      }
+    }
+    return el;
+  }
+
+  const pad = (n) => String(n).padStart(2, '0');
+  const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const parseYmd = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+  const addDays = (s, n) => { const d = parseYmd(s); d.setDate(d.getDate() + n); return ymd(d); };
+  const today = () => ymd(new Date());
+  const fmtDate = (s) => { const d = parseYmd(s); return `${d.getMonth() + 1}/${d.getDate()}(${WEEK[d.getDay()]})`; };
+  const fmtDateLong = (s) => { const d = parseYmd(s); return `${d.getFullYear()}년 ${d.getMonth() + 1}월 ${d.getDate()}일 (${WEEK[d.getDay()]})`; };
+  const monthStart = (s) => s.slice(0, 7) + '-01';
+  const monthEnd = (s) => { const d = parseYmd(monthStart(s)); d.setMonth(d.getMonth() + 1); d.setDate(0); return ymd(d); };
+  const addMonths = (s, n) => { const d = parseYmd(monthStart(s)); d.setMonth(d.getMonth() + n); return ymd(d); };
+
+  function rateOf(present, absent) {
+    const t = (present || 0) + (absent || 0);
+    return t ? Math.round((present / t) * 1000) / 10 : null;
+  }
+  function rateEl(present, absent) {
+    const r = rateOf(present, absent);
+    if (r == null) return h('span', { class: 'muted' }, '-');
+    const cls = r >= 80 ? 'hi' : r >= 60 ? 'mid' : 'lo';
+    return h('span', { class: `rate ${cls}` }, `${r}%`);
+  }
+
+  let toastTimer = null;
+  function toast(msg, isErr = false) {
+    const t = $('#toast');
+    t.textContent = msg;
+    t.className = 'toast' + (isErr ? ' err' : '');
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { t.hidden = true; }, isErr ? 4000 : 2200);
+  }
+  let loadingCount = 0;
+  function loading(on) {
+    loadingCount = Math.max(0, loadingCount + (on ? 1 : -1));
+    $('#loading').hidden = loadingCount === 0;
+  }
+
+  function store(v) {
+    try {
+      if (v) localStorage.setItem(STORE_KEY, JSON.stringify(v));
+      else localStorage.removeItem(STORE_KEY);
+    } catch (_) { /* 저장소를 쓸 수 없는 브라우저(사생활 보호 모드 등) */ }
+  }
+  function restore() {
+    try { return JSON.parse(localStorage.getItem(STORE_KEY) || 'null'); } catch (_) { return null; }
+  }
+
+  // ------------------------------------------------------------------
+  // API
+  // ------------------------------------------------------------------
+  function translateError(msg) {
+    if (!msg) return '요청을 처리하지 못했습니다.';
+    if (ERR[msg]) return ERR[msg];
+    if (msg.includes('members_dates_chk')) return '탈퇴일은 시작일과 같거나 이후여야 합니다.';
+    if (msg.includes('check constraint')) return '입력값을 확인해 주세요. (이름 1~30자, 제목 1~40자, 메모 200자 이내)';
+    if (msg.includes('invalid input syntax for type date') || msg.includes('date/time field value')) return '날짜 형식이 올바르지 않습니다. (예: 2026-03-01)';
+    if (msg.includes('null value')) return '필수 항목을 입력해 주세요.';
+    if (msg.includes('Could not find the function')) return '서버 설정이 끝나지 않았습니다. 관리자에게 문의하세요. (schema.sql 실행 필요)';
+    return msg;
+  }
+
+  async function api(fn, args = {}, { silent = false } = {}) {
+    const key = CFG.SUPABASE_ANON_KEY;
+    const headers = { 'Content-Type': 'application/json', apikey: key };
+    if (/^eyJ/.test(key)) headers.Authorization = `Bearer ${key}`; // 기존 JWT 형식 anon 키
+    if (!silent) loading(true);
+    try {
+      let res;
+      try {
+        res = await fetch(`${CFG.SUPABASE_URL.replace(/\/+$/, '')}/rest/v1/rpc/${fn}`, {
+          method: 'POST', headers, body: JSON.stringify(args),
+        });
+      } catch (_) {
+        throw new Error('서버에 연결할 수 없습니다. 인터넷 연결을 확인해 주세요.');
+      }
+      const text = await res.text();
+      let data = null;
+      try { data = text ? JSON.parse(text) : null; } catch (_) { data = text; }
+      if (!res.ok) {
+        const raw = (data && data.message) || '';
+        if (raw === 'AUTH_REQUIRED') {
+          logout(false);
+          toast(ERR.AUTH_REQUIRED, true);
+        }
+        const err = new Error(translateError(raw || `오류 (${res.status})`));
+        err.code = raw;
+        throw err;
+      }
+      return data;
+    } finally {
+      if (!silent) loading(false);
+    }
+  }
+
+  async function run(fn) {
+    try { return await fn(); } catch (e) {
+      if (e && e.code !== 'AUTH_REQUIRED') toast(e.message || String(e), true);
+      return undefined;
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // 공통 화면 요소
+  // ------------------------------------------------------------------
+  function chips(items, current, onPick) {
+    return h('div', { class: 'chips', role: 'tablist' },
+      items.map(([val, label]) => h('button', {
+        type: 'button', class: 'chip' + (val === current ? ' on' : ''),
+        'aria-pressed': val === current ? 'true' : 'false',
+        onclick: () => onPick(val),
+      }, label)));
+  }
+
+  function partChips(current, onPick, withAll = true) {
+    const items = withAll ? [[null, '전체'], ...PARTS] : PARTS;
+    return chips(items, current, onPick);
+  }
+
+  function openSheet(title, body) {
+    const close = () => { backdrop.remove(); document.removeEventListener('keydown', onKey); };
+    const onKey = (e) => { if (e.key === 'Escape') close(); };
+    const backdrop = h('div', {
+      class: 'sheet-backdrop',
+      onclick: (e) => { if (e.target === backdrop) close(); },
+    }, h('div', { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+      h('div', { class: 'sheet-head' },
+        h('h2', null, title),
+        h('button', { type: 'button', class: 'icon-btn', 'aria-label': '닫기', onclick: () => close() }, '✕')),
+      body));
+    document.addEventListener('keydown', onKey);
+    document.body.append(backdrop);
+    const first = backdrop.querySelector('input, select, textarea');
+    if (first) setTimeout(() => first.focus(), 50);
+    return close;
+  }
+
+  function confirmLeave() {
+    if (S.draft.size === 0) return true;
+    if (window.confirm('저장하지 않은 출석 변경 내용이 있습니다. 저장하지 않고 이동할까요?')) {
+      S.draft.clear();
+      return true;
+    }
+    return false;
+  }
+
+  // ------------------------------------------------------------------
+  // 레이아웃 / 탭
+  // ------------------------------------------------------------------
+  const TABS = {
+    check: { label: '출석', ico: '✓', render: renderCheck },
+    stats: { label: '통계', ico: '📊', render: renderStats },
+    members: { label: '대원', ico: '👥', render: renderMembers, admin: true },
+    schedule: { label: '일정', ico: '📅', render: renderSchedule, admin: true },
+    settings: { label: '설정', ico: '⚙', render: renderSettings, admin: true },
+  };
+
+  function renderShell() {
+    const logged = !!S.token;
+    $('#topbar').hidden = !logged;
+    $('#tabbar').hidden = !logged;
+    $('#app').classList.toggle('no-tabs', !logged);
+    if (!logged) return;
+    $('#roleBadge').textContent = ROLE_NAME[S.role] || S.role;
+    const inner = h('div', { class: 'tabbar-inner' },
+      Object.entries(TABS)
+        .filter(([, t]) => !t.admin || S.role === 'admin')
+        .map(([key, t]) => h('button', {
+          type: 'button', class: 'tab' + (S.tab === key ? ' on' : ''),
+          'aria-current': S.tab === key ? 'page' : null,
+          onclick: () => go(key),
+        }, h('span', { class: 'ico', 'aria-hidden': 'true' }, t.ico), t.label)));
+    $('#tabbar').replaceChildren(inner);
+  }
+
+  function go(tab) {
+    if (tab !== S.tab && !confirmLeave()) return;
+    S.tab = tab;
+    renderShell();
+    window.scrollTo(0, 0);
+    render();
+  }
+
+  function render() {
+    if (!CFG.SUPABASE_URL || !CFG.SUPABASE_ANON_KEY) return renderNotConfigured();
+    if (!S.token) return renderLogin();
+    const t = TABS[S.tab];
+    if (!t || (t.admin && S.role !== 'admin')) { S.tab = 'check'; return renderCheck(); }
+    return t.render();
+  }
+
+  function view(...children) {
+    $('#app').replaceChildren(...children.flat().filter(Boolean));
+  }
+
+  // ------------------------------------------------------------------
+  // 설정 안 됨 / 로그인
+  // ------------------------------------------------------------------
+  function renderNotConfigured() {
+    view(h('div', { class: 'login' },
+      h('div', { class: 'login-head' },
+        h('div', { class: 'login-logo', 'aria-hidden': 'true' }, '♪'),
+        h('h1', null, '글로리아 출석')),
+      h('div', { class: 'card' },
+        h('h2', null, '서버 연결 설정이 필요합니다'),
+        h('p', { class: 'muted' }, 'config.js 파일에 Supabase 주소(SUPABASE_URL)와 공개 키(SUPABASE_ANON_KEY)를 입력한 뒤 다시 배포해 주세요. 자세한 방법은 저장소의 docs/SETUP.md 를 참고하세요.'))));
+  }
+
+  function renderLogin() {
+    let role = null;
+    const pin = h('input', {
+      type: 'password', inputmode: 'numeric', autocomplete: 'current-password', pattern: '[0-9]*',
+      maxlength: '8', class: 'pin-input', placeholder: 'PIN', 'aria-label': 'PIN 번호',
+    });
+    const roleBtns = [...PARTS, ['admin', '관리자 (지휘자·총무)']].map(([val, label]) =>
+      h('button', {
+        type: 'button', class: 'role-btn' + (val === 'admin' ? ' admin' : ''), 'data-role': val,
+        onclick: (e) => {
+          role = val;
+          for (const b of document.querySelectorAll('.role-btn')) b.classList.toggle('on', b === e.currentTarget);
+          pin.focus();
+        },
+      }, label));
+
+    const submit = async (e) => {
+      e.preventDefault();
+      if (!role) return toast('파트 또는 관리자를 먼저 선택해 주세요.', true);
+      if (!/^[0-9]{4,8}$/.test(pin.value)) return toast('PIN은 숫자 4~8자리입니다.', true);
+      const r = await run(() => api('gloria_login', { p_role: role, p_pin: pin.value }));
+      if (!r) return;
+      if (!r.ok) { pin.value = ''; return toast(ERR[r.error] || '로그인에 실패했습니다.', true); }
+      S.token = r.token; S.role = r.role; S.tab = 'check';
+      S.part = null; S.eventId = null; S.statPart = null;
+      store({ token: r.token, role: r.role });
+      renderShell();
+      render();
+    };
+
+    view(h('div', { class: 'login' },
+      h('div', { class: 'login-head' },
+        h('div', { class: 'login-logo', 'aria-hidden': 'true' }, '♪'),
+        h('h1', null, '글로리아 찬양대'),
+        h('div', { class: 'muted' }, '세한교회 · 출석체크')),
+      h('form', { class: 'card', onsubmit: submit },
+        h('h2', null, '로그인'),
+        h('div', { class: 'role-grid' }, roleBtns),
+        h('label', { class: 'field' }, h('span', null, 'PIN 번호'), pin),
+        h('button', { type: 'submit', class: 'btn primary block' }, '로그인')),
+      h('p', { class: 'muted small center' }, 'PIN을 모르시면 지휘자 또는 총무에게 문의하세요.')));
+  }
+
+  async function logout(callServer = true) {
+    if (callServer && S.token) {
+      const t = S.token;
+      api('gloria_logout', { p_token: t }, { silent: true }).catch(() => {});
+    }
+    S.token = null; S.role = null; S.draft.clear(); S.roster = null;
+    store(null);
+    renderShell();
+    render();
+  }
+
+  // ------------------------------------------------------------------
+  // 출석 체크
+  // ------------------------------------------------------------------
+  function eventLabel(e) {
+    let s = `${fmtDate(e.event_date)} ${e.title}`;
+    if (e.cancelled) s += ' (취소)';
+    const p = Object.values(e.parts || {});
+    if (!e.cancelled && p.length && e.event_date <= today()) {
+      const el = p.reduce((a, x) => a + x.eligible, 0);
+      const ch = p.reduce((a, x) => a + x.checked, 0);
+      s += ch >= el ? ' ✓' : ` · ${ch}/${el}`;
+    }
+    return s;
+  }
+
+  async function loadEvents() {
+    const t = today();
+    const list = await api('gloria_events', { p_token: S.token, p_from: addDays(t, -63), p_to: addDays(t, 14) });
+    S.events = (list || []).slice().reverse(); // 최근 일정이 위로
+    if (!S.events.some((e) => e.id === S.eventId)) {
+      // 기본 선택: 이미 시작된 가장 최근 일정 (오늘 오후 연습은 낮 12시 이후부터)
+      const afternoon = new Date().getHours() >= 12;
+      const started = (e) => e.event_date < t || (e.event_date === t && (e.kind !== 'sunday_pm' || afternoon));
+      const pick = S.events.find((e) => started(e) && !e.cancelled) || S.events[0];
+      S.eventId = pick ? pick.id : null;
+    }
+  }
+
+  async function loadRoster() {
+    S.roster = S.eventId
+      ? await api('gloria_roster', { p_token: S.token, p_event_id: S.eventId, p_part: S.role === 'admin' ? S.part : null })
+      : null;
+  }
+
+  async function renderCheck() {
+    const ok = await run(async () => { await loadEvents(); await loadRoster(); return true; });
+    if (!ok) return view(h('div', { class: 'empty' }, '불러오지 못했습니다.'),
+      h('button', { class: 'btn block', type: 'button', onclick: () => render() }, '다시 시도'));
+    if (S.tab !== 'check') return;
+    drawCheck();
+  }
+
+  function currentValue(m) {
+    return S.draft.has(m.id) ? S.draft.get(m.id) : m.present;
+  }
+
+  function drawCheck() {
+    const ev = S.events.find((e) => e.id === S.eventId);
+    const isAdmin = S.role === 'admin';
+
+    if (!ev) {
+      return view(h('h1', null, '출석 체크'),
+        h('div', { class: 'card empty' }, '표시할 일정이 없습니다.',
+          isAdmin ? h('div', { class: 'small' }, '설정 탭에서 "자동 일정 시작일"을 확인하세요.') : null));
+    }
+
+    const idx = S.events.indexOf(ev);
+    const select = h('select', {
+      'aria-label': '일정 선택',
+      onchange: async (e) => {
+        const id = Number(e.target.value);
+        if (!confirmLeave()) { e.target.value = String(S.eventId); return; }
+        S.eventId = id;
+        await run(loadRoster);
+        drawCheck();
+      },
+    }, S.events.map((e) => h('option', { value: String(e.id), selected: e.id === S.eventId }, eventLabel(e))));
+
+    const step = async (dir) => {
+      const next = S.events[idx + dir];
+      if (!next || !confirmLeave()) return;
+      S.eventId = next.id;
+      await run(loadRoster);
+      drawCheck();
+    };
+
+    const head = h('div', { class: 'card' },
+      h('div', { class: 'event-head' },
+        h('button', { type: 'button', class: 'icon-btn', 'aria-label': '이전 일정', disabled: idx >= S.events.length - 1, onclick: () => step(1) }, '‹'),
+        select,
+        h('button', { type: 'button', class: 'icon-btn', 'aria-label': '다음 일정', disabled: idx <= 0, onclick: () => step(-1) }, '›')),
+      ev.memo ? h('div', { class: 'notice info' }, ev.memo) : null,
+      ev.cancelled ? h('div', { class: 'notice bad' }, '취소된 일정입니다. 출석 통계에서 제외됩니다.') : null,
+      !ev.cancelled && ev.event_date > today() ? h('div', { class: 'notice warn' }, '아직 진행되지 않은 일정입니다. 당일부터 체크할 수 있습니다.') : null);
+
+    const parts = [];
+    if (isAdmin) {
+      parts.push(partChips(S.part, async (p) => {
+        if (!confirmLeave()) return;
+        S.part = p;
+        await run(loadRoster);
+        drawCheck();
+      }));
+      parts.push(summaryCard(ev));
+    }
+
+    const roster = S.roster;
+    const members = roster ? roster.members : [];
+    const editable = !!(roster && roster.editable);
+
+    let nP = 0, nA = 0, nN = 0;
+    for (const m of members) {
+      const v = currentValue(m);
+      if (v === true) nP++; else if (v === false) nA++; else nN++;
+    }
+
+    const counter = h('div', { class: 'counter' },
+      h('div', { class: 'c-ok' }, h('b', null, nP), h('span', { class: 'small muted' }, '출석')),
+      h('div', { class: 'c-bad' }, h('b', null, nA), h('span', { class: 'small muted' }, '결석')),
+      h('div', { class: 'c-none' }, h('b', null, nN), h('span', { class: 'small muted' }, '미체크')));
+
+    const setAll = (val, onlyUnchecked) => {
+      for (const m of members) {
+        if (onlyUnchecked && currentValue(m) != null) continue;
+        setDraft(m, val);
+      }
+      drawCheck();
+    };
+
+    const bulk = editable && members.length ? h('div', { class: 'btn-row', style: 'margin-bottom:10px' },
+      h('button', { type: 'button', class: 'btn small', onclick: () => setAll(true, false) }, '전원 출석'),
+      h('button', { type: 'button', class: 'btn small', onclick: () => setAll(false, true) }, '미체크 → 결석')) : null;
+
+    const list = h('div', { class: 'roster' });
+    let lastPart = null;
+    for (const m of members) {
+      if (isAdmin && !S.part && m.part !== lastPart) {
+        list.append(h('div', { class: 'roster-part' }, PART_NAME[m.part]));
+        lastPart = m.part;
+      }
+      const v = currentValue(m);
+      list.append(h('div', { class: 'member-row' },
+        h('div', { class: 'member-name' + (S.draft.has(m.id) ? ' changed' : '') }, m.name),
+        h('div', { class: 'seg', role: 'group', 'aria-label': `${m.name} 출석 여부` },
+          h('button', {
+            type: 'button', class: 'p' + (v === true ? ' on' : ''), disabled: !editable,
+            'aria-pressed': v === true ? 'true' : 'false',
+            onclick: () => { setDraft(m, v === true ? null : true); drawCheck(); },
+          }, '출석'),
+          h('button', {
+            type: 'button', class: 'a' + (v === false ? ' on' : ''), disabled: !editable,
+            'aria-pressed': v === false ? 'true' : 'false',
+            onclick: () => { setDraft(m, v === false ? null : false); drawCheck(); },
+          }, '결석'))));
+    }
+    if (!members.length) list.append(h('div', { class: 'empty' }, '이 날짜에 활동 중인 대원이 없습니다.'));
+
+    const saveBar = editable ? h('div', { class: 'savebar' },
+      h('div', { class: 'savebar-inner' },
+        h('span', { class: 'hint' }, S.draft.size ? `변경 ${S.draft.size}명` : '변경 없음'),
+        S.draft.size ? h('button', { type: 'button', class: 'btn', onclick: () => { S.draft.clear(); drawCheck(); } }, '되돌리기') : null,
+        h('button', { type: 'button', class: 'btn primary', disabled: S.draft.size === 0, onclick: saveAttendance }, '저장'))) : null;
+
+    const title = isAdmin ? '출석 체크 · 현황' : `출석 체크 · ${PART_NAME[S.role]}`;
+    view(h('h1', null, title), head, parts, counter, bulk, list,
+      editable ? h('p', { class: 'muted small' }, '버튼을 한 번 더 누르면 미체크로 돌아갑니다. 변경 후 꼭 [저장]을 눌러 주세요.') : null,
+      saveBar);
+  }
+
+  function setDraft(m, val) {
+    const orig = m.present == null ? null : m.present;
+    if (val === orig) S.draft.delete(m.id); else S.draft.set(m.id, val);
+  }
+
+  function summaryCard(ev) {
+    const p = ev.parts || {};
+    let tE = 0, tC = 0, tP = 0;
+    const rows = PARTS.map(([key, label]) => {
+      const x = p[key] || { eligible: 0, checked: 0, present: 0 };
+      tE += x.eligible; tC += x.checked; tP += x.present;
+      return h('tr', null, h('td', null, label), h('td', null, x.eligible),
+        h('td', null, x.checked >= x.eligible && x.eligible ? '완료' : `${x.checked}/${x.eligible}`),
+        h('td', null, x.present), h('td', null, rateEl(x.present, x.checked - x.present)));
+    });
+    return h('div', { class: 'card' },
+      h('div', { class: 'card-title' }, h('h2', null, '파트별 현황'), h('span', { class: 'muted small' }, fmtDateLong(ev.event_date))),
+      h('div', { class: 'table-wrap' }, h('table', null,
+        h('thead', null, h('tr', null, h('th', null, '파트'), h('th', null, '대상'), h('th', null, '체크'), h('th', null, '출석'), h('th', null, '출석률'))),
+        h('tbody', null, rows,
+          h('tr', { class: 'total' }, h('td', null, '합계'), h('td', null, tE), h('td', null, `${tC}/${tE}`), h('td', null, tP),
+            h('td', null, rateEl(tP, tC - tP)))))));
+  }
+
+  async function saveAttendance() {
+    if (!S.draft.size) return;
+    const items = [...S.draft.entries()].map(([member_id, present]) => ({ member_id, present }));
+    const r = await run(() => api('gloria_save_attendance', { p_token: S.token, p_event_id: S.eventId, p_items: items }));
+    if (!r) return;
+    S.draft.clear();
+    toast(`저장했습니다 (${r.saved}명)`);
+    await run(async () => { await loadEvents(); await loadRoster(); });
+    drawCheck();
+  }
+
+  // ------------------------------------------------------------------
+  // 통계
+  // ------------------------------------------------------------------
+  function statRange() {
+    const t = today();
+    switch (S.statPreset) {
+      case 'month': return [monthStart(t), monthEnd(t)];
+      case 'prev': { const p = addMonths(t, -1); return [p, monthEnd(p)]; }
+      case '3m': return [addMonths(t, -2), monthEnd(t)];
+      case 'year': return [t.slice(0, 4) + '-01-01', t.slice(0, 4) + '-12-31'];
+      default: return [S.statFrom || monthStart(t), S.statTo || t];
+    }
+  }
+
+  async function renderStats() {
+    const isAdmin = S.role === 'admin';
+    const [from, to] = statRange();
+    const data = await run(() => api('gloria_stats', { p_token: S.token, p_from: from, p_to: to, p_part: isAdmin ? S.statPart : null }));
+    if (S.tab !== 'stats') return;
+
+    const presets = chips([['month', '이번 달'], ['prev', '지난 달'], ['3m', '최근 3개월'], ['year', '올해'], ['custom', '직접 선택']],
+      S.statPreset, (v) => {
+        S.statPreset = v;
+        if (v === 'custom' && !S.statFrom) { [S.statFrom, S.statTo] = [monthStart(today()), today()]; }
+        renderStats();
+      });
+
+    const custom = S.statPreset === 'custom' ? h('div', { class: 'row-2' },
+      h('label', { class: 'field' }, h('span', null, '시작'), h('input', { type: 'date', value: from, onchange: (e) => { S.statFrom = e.target.value; renderStats(); } })),
+      h('label', { class: 'field' }, h('span', null, '끝'), h('input', { type: 'date', value: to, onchange: (e) => { S.statTo = e.target.value; renderStats(); } }))) : null;
+
+    const filters = h('div', { class: 'card' }, presets, custom,
+      isAdmin ? partChips(S.statPart, (p) => { S.statPart = p; renderStats(); }) : null,
+      h('div', { class: 'muted small' }, `${fmtDateLong(from)} ~ ${fmtDateLong(data ? data.to : to)}`));
+
+    if (!data) return view(h('h1', null, '출석 통계'), filters, h('div', { class: 'empty' }, '불러오지 못했습니다.'));
+
+    const tot = data.parts.reduce((a, p) => ({ present: a.present + p.present, absent: a.absent + p.absent, unchecked: a.unchecked + p.unchecked }), { present: 0, absent: 0, unchecked: 0 });
+    const r = rateOf(tot.present, tot.absent);
+
+    const big = h('div', { class: 'big-stats' },
+      h('div', null, h('b', null, r == null ? '-' : `${r}%`), h('span', null, '출석률')),
+      h('div', null, h('b', null, data.event_count), h('span', null, '일정 수')),
+      h('div', null, h('b', null, tot.unchecked), h('span', null, '미체크')));
+
+    // 파트별
+    const partCard = h('div', { class: 'card' }, h('h2', null, '파트별'),
+      h('div', { class: 'table-wrap' }, h('table', null,
+        h('thead', null, h('tr', null, ['파트', '인원', '출석', '결석', '미체크', '출석률'].map((x) => h('th', null, x)))),
+        h('tbody', null,
+          data.parts.map((p) => h('tr', null, h('td', null, PART_NAME[p.part]), h('td', null, p.members), h('td', null, p.present),
+            h('td', null, p.absent), h('td', null, p.unchecked), h('td', null, rateEl(p.present, p.absent)))),
+          data.parts.length > 1 ? h('tr', { class: 'total' }, h('td', null, '전체'), h('td', null, data.members.length), h('td', null, tot.present),
+            h('td', null, tot.absent), h('td', null, tot.unchecked), h('td', null, rateEl(tot.present, tot.absent))) : null,
+          !data.parts.length ? h('tr', null, h('td', { colspan: '6', class: 'muted' }, '기간 내 기록이 없습니다.')) : null))));
+
+    // 월별
+    const months = [...new Set(data.months.map((m) => m.month))];
+    const partsInData = PARTS.filter(([k]) => data.months.some((m) => m.part === k));
+    const monthCard = h('div', { class: 'card' }, h('h2', null, '월별'),
+      h('div', { class: 'table-wrap' }, h('table', null,
+        h('thead', null, h('tr', null, h('th', null, '월'), partsInData.map(([, l]) => h('th', null, l)), partsInData.length > 1 ? h('th', null, '전체') : null)),
+        h('tbody', null, months.map((mo) => {
+          const rows = data.months.filter((m) => m.month === mo);
+          const sum = rows.reduce((a, x) => ({ p: a.p + x.present, a: a.a + x.absent }), { p: 0, a: 0 });
+          const [y, mm] = mo.split('-');
+          return h('tr', null, h('td', null, `${y}.${mm}`),
+            partsInData.map(([k]) => { const x = rows.find((m) => m.part === k); return h('td', null, x ? rateEl(x.present, x.absent) : '-'); }),
+            partsInData.length > 1 ? h('td', null, rateEl(sum.p, sum.a)) : null);
+        }),
+        !months.length ? h('tr', null, h('td', { class: 'muted' }, '기간 내 기록이 없습니다.')) : null))));
+
+    // 개인별
+    const people = data.members.slice();
+    if (S.statSort === 'rate') {
+      people.sort((a, b) => (rateOf(a.present, a.absent) ?? -1) - (rateOf(b.present, b.absent) ?? -1));
+    }
+    const personCard = h('div', { class: 'card' },
+      h('div', { class: 'card-title' }, h('h2', null, `개인별 (${people.length}명)`),
+        h('button', { type: 'button', class: 'btn small', onclick: () => downloadCsv(data, from) }, 'CSV 저장')),
+      chips([['part', '파트·이름순'], ['rate', '출석률 낮은 순']], S.statSort, (v) => { S.statSort = v; renderStats(); }),
+      people.map((m) => {
+        const rr = rateOf(m.present, m.absent);
+        return h('div', { class: 'person' },
+          h('div', { class: 'nm' }, m.name, isAdmin && !S.statPart ? h('span', { class: 'tag part' }, PART_NAME[m.part]) : null),
+          rateEl(m.present, m.absent),
+          h('div', { class: 'bar' }, h('i', { style: `width:${rr || 0}%` })),
+          h('div', { class: 'meta' }, `출석 ${m.present} · 결석 ${m.absent}` + (m.unchecked ? ` · 미체크 ${m.unchecked}` : '') + ` / 대상 ${m.eligible}회`));
+      }),
+      !people.length ? h('div', { class: 'empty' }, '기간 내 대상 대원이 없습니다.') : null);
+
+    const note = h('p', { class: 'muted small' },
+      '출석률 = 출석 ÷ (출석 + 결석). 미체크는 계산에서 빠집니다. 각 대원의 시작일 이전·탈퇴일 이후 일정, 취소된 일정, 아직 진행되지 않은 일정은 제외됩니다.');
+
+    view(h('h1', null, S.role === 'admin' ? '출석 통계' : `출석 통계 · ${PART_NAME[S.role]}`), filters, big, partCard, monthCard, personCard, note);
+  }
+
+  function downloadCsv(data, from) {
+    const esc = (v) => { const s = String(v ?? ''); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+    const lines = [['이름', '파트', '시작일', '탈퇴일', '대상', '출석', '결석', '미체크', '출석률(%)'].join(',')];
+    for (const m of data.members) {
+      const r = rateOf(m.present, m.absent);
+      lines.push([m.name, PART_NAME[m.part], m.start_date, m.end_date || '', m.eligible, m.present, m.absent, m.unchecked, r == null ? '' : r].map(esc).join(','));
+    }
+    const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    const a = h('a', { href: URL.createObjectURL(blob), download: `글로리아_출석통계_${from}_${data.to}.csv` });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+
+  // ------------------------------------------------------------------
+  // 관리자: 대원 관리
+  // ------------------------------------------------------------------
+  async function renderMembers() {
+    const all = await run(() => api('gloria_members', { p_token: S.token }));
+    if (S.tab !== 'members') return;
+    if (!all) return view(h('h1', null, '대원 관리'), h('div', { class: 'empty' }, '불러오지 못했습니다.'));
+    const t = today();
+    const isActive = (m) => !m.end_date || m.end_date >= t;
+    const q = S.memberQuery.trim();
+    const list = all.filter((m) => (!S.memberPart || m.part === S.memberPart)
+      && (S.memberShowEnded || isActive(m))
+      && (!q || m.name.includes(q)));
+    const activeCount = all.filter(isActive).length;
+
+    const counts = PARTS.map(([k, l]) => `${l} ${all.filter((m) => m.part === k && isActive(m)).length}`).join(' · ');
+
+    const search = h('input', {
+      type: 'text', placeholder: '이름 검색', value: S.memberQuery, 'aria-label': '이름 검색',
+      oninput: (e) => { S.memberQuery = e.target.value; clearTimeout(search._t); search._t = setTimeout(() => renderMembers().then(() => { const el = $('#app input[type=text]'); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }), 250); },
+    });
+
+    view(h('h1', null, '대원 관리'),
+      h('div', { class: 'card' },
+        h('div', { class: 'muted small', style: 'margin-bottom:8px' }, `활동 중 ${activeCount}명 — ${counts}`),
+        h('div', { class: 'btn-row', style: 'margin-bottom:10px' },
+          h('button', { type: 'button', class: 'btn primary', onclick: () => memberForm(null) }, '+ 대원 추가'),
+          h('button', { type: 'button', class: 'btn', onclick: importForm }, '일괄 등록')),
+        partChips(S.memberPart, (p) => { S.memberPart = p; renderMembers(); }),
+        h('div', { style: 'display:flex;gap:8px;align-items:center' }, search,
+          h('label', { class: 'small', style: 'flex:none;display:flex;gap:4px;align-items:center' },
+            h('input', { type: 'checkbox', checked: S.memberShowEnded, onchange: (e) => { S.memberShowEnded = e.target.checked; renderMembers(); } }), '탈퇴자 포함'))),
+      h('div', { class: 'card' },
+        list.map((m) => h('div', { class: 'list-item clickable', onclick: () => memberForm(m) },
+          h('div', { class: 'list-main' },
+            h('div', { class: 't' }, m.name, h('span', { class: 'tag part' }, PART_NAME[m.part]), !isActive(m) ? h('span', { class: 'tag ended' }, '탈퇴') : null),
+            h('div', { class: 's' }, `시작 ${m.start_date}` + (m.end_date ? ` · 탈퇴 ${m.end_date}` : '') + (m.memo ? ` · ${m.memo}` : ''))),
+          h('span', { class: 'muted', 'aria-hidden': 'true' }, '›'))),
+        !list.length ? h('div', { class: 'empty' }, all.length ? '조건에 맞는 대원이 없습니다.' : '등록된 대원이 없습니다. [+ 대원 추가] 또는 [일괄 등록]으로 시작하세요.') : null));
+  }
+
+  function memberForm(m) {
+    const isNew = !m;
+    const name = h('input', { type: 'text', value: m ? m.name : '', maxlength: '30', required: true, autocomplete: 'off' });
+    const part = h('select', null, PARTS.map(([k, l]) => h('option', { value: k, selected: m ? m.part === k : S.memberPart === k }, l)));
+    const start = h('input', { type: 'date', value: m ? m.start_date : today(), required: true });
+    const end = h('input', { type: 'date', value: m && m.end_date ? m.end_date : '' });
+    const memo = h('input', { type: 'text', value: m && m.memo ? m.memo : '', maxlength: '200', placeholder: '선택 사항' });
+    let close;
+    const save = async (e) => {
+      e.preventDefault();
+      if (!name.value.trim()) return toast('이름을 입력해 주세요.', true);
+      const r = await run(() => api('gloria_member_save', {
+        p_token: S.token, p_id: m ? m.id : null, p_name: name.value, p_part: part.value,
+        p_start: start.value || null, p_end: end.value || null, p_memo: memo.value,
+      }));
+      if (!r) return;
+      close();
+      toast(isNew ? '대원을 추가했습니다.' : '저장했습니다.');
+      renderMembers();
+    };
+    const del = async () => {
+      if (!window.confirm(`${m.name} 대원을 완전히 삭제할까요?\n이 대원의 모든 출석 기록도 함께 삭제되며 되돌릴 수 없습니다.\n\n그만두신 경우에는 삭제 대신 "탈퇴일"을 입력하세요.`)) return;
+      const r = await run(() => api('gloria_member_delete', { p_token: S.token, p_id: m.id }).then(() => true));
+      if (!r) return;
+      close();
+      toast('삭제했습니다.');
+      renderMembers();
+    };
+    close = openSheet(isNew ? '대원 추가' : '대원 정보 수정', h('form', { onsubmit: save },
+      h('label', { class: 'field' }, h('span', null, '이름'), name),
+      h('label', { class: 'field' }, h('span', null, '파트'), part),
+      h('div', { class: 'row-2' },
+        h('label', { class: 'field' }, h('span', null, '시작일'), start),
+        h('label', { class: 'field' }, h('span', null, '탈퇴일 (활동 중이면 비움)'), end)),
+      h('label', { class: 'field' }, h('span', null, '메모'), memo),
+      h('p', { class: 'muted small' }, '시작일 이전과 탈퇴일 이후의 일정은 출석 명단과 통계에서 자동으로 제외됩니다.'),
+      h('div', { class: 'btn-row' },
+        !isNew ? h('button', { type: 'button', class: 'btn danger', onclick: del }, '삭제') : null,
+        h('button', { type: 'submit', class: 'btn primary' }, '저장'))));
+  }
+
+  function importForm() {
+    const ta = h('textarea', { placeholder: '홍길동, 테너, 2026-01-04\n김영희, 소프라노\n이철수, B, 2025-09-07' });
+    const preview = h('div', { class: 'muted small', style: 'margin:8px 0' });
+    const parse = () => {
+      const rows = []; const errors = [];
+      ta.value.split(/\r?\n/).forEach((line, i) => {
+        if (!line.trim()) return;
+        const cols = line.split(/[,\t]/).map((c) => c.trim());
+        const [nm, pt, sd] = cols;
+        const p = PART_ALIAS[(pt || '').toLowerCase()];
+        if (!nm || !p) { errors.push(`${i + 1}번째 줄: "${line.trim()}" — 이름과 파트(소프라노/알토/테너/베이스)를 확인하세요.`); return; }
+        if (sd && !/^\d{4}-\d{2}-\d{2}$/.test(sd)) { errors.push(`${i + 1}번째 줄: 시작일은 2026-01-04 형식으로 입력하세요.`); return; }
+        rows.push({ name: nm, part: p, start_date: sd || today() });
+      });
+      return { rows, errors };
+    };
+    const update = () => {
+      const { rows, errors } = parse();
+      preview.replaceChildren(`등록 예정 ${rows.length}명`, ...errors.map((e) => h('div', { style: 'color:var(--bad)' }, e)));
+    };
+    ta.addEventListener('input', update);
+    let close;
+    const submit = async () => {
+      const { rows, errors } = parse();
+      if (errors.length) return toast('잘못된 줄을 먼저 고쳐 주세요.', true);
+      if (!rows.length) return toast('등록할 내용이 없습니다.', true);
+      if (!window.confirm(`${rows.length}명을 등록할까요?`)) return;
+      const r = await run(() => api('gloria_members_import', { p_token: S.token, p_rows: rows }));
+      if (!r) return;
+      close();
+      toast(`${r.inserted}명을 등록했습니다.`);
+      renderMembers();
+    };
+    close = openSheet('대원 일괄 등록', h('div', null,
+      h('p', { class: 'small muted' }, '한 줄에 한 명씩 "이름, 파트, 시작일" 순서로 입력하세요. 시작일을 비우면 오늘 날짜로 등록됩니다. 엑셀에서 세 열을 복사해 붙여넣어도 됩니다.'),
+      ta, preview,
+      h('button', { type: 'button', class: 'btn primary block', onclick: submit }, '등록')));
+    update();
+  }
+
+  // ------------------------------------------------------------------
+  // 관리자: 일정 관리
+  // ------------------------------------------------------------------
+  async function renderSchedule() {
+    if (!S.month) S.month = monthStart(today());
+    const from = S.month; const to = monthEnd(S.month);
+    const list = await run(() => api('gloria_events', { p_token: S.token, p_from: from, p_to: to }));
+    if (S.tab !== 'schedule') return;
+    const d = parseYmd(S.month);
+
+    const move = (n) => { S.month = addMonths(S.month, n); renderSchedule(); };
+    const items = (list || []).map((e) => {
+      const isSpecial = e.kind === 'special';
+      const toggle = async () => {
+        const msg = e.cancelled ? `${fmtDate(e.event_date)} ${e.title} 취소를 해제할까요?` : `${fmtDate(e.event_date)} ${e.title}을(를) 취소할까요?\n취소된 일정은 출석 체크와 통계에서 빠집니다.`;
+        if (!window.confirm(msg)) return;
+        const ok = await run(() => api('gloria_event_set_cancelled', { p_token: S.token, p_id: e.id, p_cancelled: !e.cancelled }).then(() => true));
+        if (ok) { toast(e.cancelled ? '취소를 해제했습니다.' : '일정을 취소했습니다.'); renderSchedule(); }
+      };
+      return h('div', { class: 'list-item' + (e.cancelled ? ' cancelled' : '') },
+        h('div', { class: 'list-main' },
+          h('div', { class: 't' }, `${fmtDate(e.event_date)} ${e.title}`),
+          h('div', { class: 's' },
+            isSpecial ? h('span', { class: 'tag special', style: 'margin-left:0' }, '특별') : null,
+            e.cancelled ? h('span', { class: 'tag cancel', style: isSpecial ? null : 'margin-left:0' }, '취소됨') : null,
+            e.memo ? ` ${e.memo}` : null)),
+        h('div', { class: 'list-actions' },
+          h('button', { type: 'button', class: 'btn small', onclick: () => eventForm(e) }, '수정'),
+          h('button', { type: 'button', class: 'btn small' + (e.cancelled ? '' : ' danger'), onclick: toggle }, e.cancelled ? '복구' : '취소')));
+    });
+
+    view(h('h1', null, '일정 관리'),
+      h('div', { class: 'card' },
+        h('div', { class: 'month-nav' },
+          h('button', { type: 'button', class: 'icon-btn', 'aria-label': '이전 달', onclick: () => move(-1) }, '‹'),
+          h('b', null, `${d.getFullYear()}년 ${d.getMonth() + 1}월`),
+          h('button', { type: 'button', class: 'icon-btn', 'aria-label': '다음 달', onclick: () => move(1) }, '›')),
+        h('button', { type: 'button', class: 'btn primary block', onclick: () => eventForm(null) }, '+ 특별 일정 추가')),
+      h('div', { class: 'card' }, items,
+        !items.length ? h('div', { class: 'empty' }, '이 달의 일정이 없습니다.') : null),
+      h('p', { class: 'muted small' }, '매주 주일 오전·오후 연습은 자동으로 만들어집니다(오늘부터 8주 뒤까지). 오후 연습이 없는 주는 [취소]를 누르세요. 주일 정기 연습은 삭제 대신 취소만 할 수 있습니다.'));
+  }
+
+  function eventForm(e) {
+    const isNew = !e;
+    const isSpecial = isNew || e.kind === 'special';
+    const date = h('input', { type: 'date', value: e ? e.event_date : today(), required: true, disabled: !isSpecial });
+    const presetSel = h('select', null,
+      SPECIAL_PRESETS.map((p) => h('option', { value: p }, p)),
+      h('option', { value: '' }, '직접 입력'));
+    const title = h('input', { type: 'text', maxlength: '40', value: e ? e.title : SPECIAL_PRESETS[0], required: true });
+    presetSel.addEventListener('change', () => { if (presetSel.value) title.value = presetSel.value; else { title.value = ''; title.focus(); } });
+    const memo = h('input', { type: 'text', maxlength: '200', value: e && e.memo ? e.memo : '', placeholder: '예: 오전 6시, 본당' });
+    let close;
+    const save = async (ev) => {
+      ev.preventDefault();
+      if (!title.value.trim()) return toast('제목을 입력해 주세요.', true);
+      const r = await run(() => api('gloria_event_save', {
+        p_token: S.token, p_id: e ? e.id : null, p_date: date.value || null, p_title: title.value, p_memo: memo.value,
+      }));
+      if (!r) return;
+      close();
+      toast(isNew ? '일정을 추가했습니다.' : '저장했습니다.');
+      if (isNew) S.month = monthStart(date.value);
+      renderSchedule();
+    };
+    const del = async () => {
+      if (!window.confirm(`${fmtDate(e.event_date)} ${e.title} 일정을 삭제할까요?\n이 일정의 출석 기록도 함께 삭제됩니다.`)) return;
+      const ok = await run(() => api('gloria_event_delete', { p_token: S.token, p_id: e.id }).then(() => true));
+      if (!ok) return;
+      close();
+      toast('삭제했습니다.');
+      renderSchedule();
+    };
+    close = openSheet(isNew ? '특별 일정 추가' : '일정 수정', h('form', { onsubmit: save },
+      h('label', { class: 'field' }, h('span', null, '날짜'), date),
+      isNew ? h('label', { class: 'field' }, h('span', null, '종류'), presetSel) : null,
+      h('label', { class: 'field' }, h('span', null, '제목'), title),
+      h('label', { class: 'field' }, h('span', null, '메모 (시간·장소 등)'), memo),
+      !isSpecial ? h('p', { class: 'muted small' }, '주일 정기 연습은 날짜를 바꿀 수 없습니다.') : null,
+      h('div', { class: 'btn-row' },
+        !isNew && isSpecial ? h('button', { type: 'button', class: 'btn danger', onclick: del }, '삭제') : null,
+        h('button', { type: 'submit', class: 'btn primary' }, '저장'))));
+  }
+
+  // ------------------------------------------------------------------
+  // 관리자: 설정
+  // ------------------------------------------------------------------
+  async function renderSettings() {
+    const st = await run(() => api('gloria_settings', { p_token: S.token }));
+    if (S.tab !== 'settings') return;
+    if (!st) return view(h('h1', null, '설정'), h('div', { class: 'empty' }, '불러오지 못했습니다.'));
+
+    const roleSel = h('select', null, [...PARTS, ['admin', '관리자']].map(([k, l]) =>
+      h('option', { value: k }, `${l}${st.pins[k] ? '' : ' (미설정)'}`)));
+    const pin1 = h('input', { type: 'password', inputmode: 'numeric', maxlength: '8', autocomplete: 'new-password', placeholder: '숫자 4~8자리' });
+    const pin2 = h('input', { type: 'password', inputmode: 'numeric', maxlength: '8', autocomplete: 'new-password', placeholder: '한 번 더 입력' });
+    const savePin = async (e) => {
+      e.preventDefault();
+      if (!/^[0-9]{4,8}$/.test(pin1.value)) return toast('PIN은 숫자 4~8자리여야 합니다.', true);
+      if (pin1.value !== pin2.value) return toast('두 PIN이 서로 다릅니다.', true);
+      const label = roleSel.options[roleSel.selectedIndex].text;
+      if (!window.confirm(`${label} PIN을 변경할까요?\n해당 역할로 로그인된 기기는 모두 로그아웃됩니다.`)) return;
+      const role = roleSel.value;
+      const ok = await run(() => api('gloria_set_pin', { p_token: S.token, p_role: role, p_pin: pin1.value }).then(() => true));
+      if (!ok) return;
+      toast('PIN을 변경했습니다.');
+      if (role === 'admin') { logout(false); return; }
+      renderSettings();
+    };
+
+    const startInput = h('input', { type: 'date', value: st.schedule_start });
+    const saveStart = async () => {
+      if (!startInput.value) return toast('날짜를 입력해 주세요.', true);
+      const ok = await run(() => api('gloria_set_schedule_start', { p_token: S.token, p_date: startInput.value }).then(() => true));
+      if (ok) toast('저장했습니다.');
+    };
+
+    view(h('h1', null, '설정'),
+      h('form', { class: 'card', onsubmit: savePin },
+        h('h2', null, 'PIN 변경'),
+        h('label', { class: 'field' }, h('span', null, '대상'), roleSel),
+        h('div', { class: 'row-2' },
+          h('label', { class: 'field' }, h('span', null, '새 PIN'), pin1),
+          h('label', { class: 'field' }, h('span', null, '새 PIN 확인'), pin2)),
+        h('button', { type: 'submit', class: 'btn primary block' }, 'PIN 변경'),
+        h('p', { class: 'muted small' }, 'PIN은 서버에 암호화(해시)되어 저장되며, 관리자도 원래 PIN을 볼 수 없습니다. 잊어버리면 새로 설정하세요.')),
+      h('div', { class: 'card' },
+        h('h2', null, '자동 일정 시작일'),
+        h('p', { class: 'muted small' }, '이 날짜 이후의 주일마다 오전·오후 연습 일정이 자동으로 만들어집니다. 과거 출석을 입력하려면 날짜를 앞당기세요.'),
+        h('div', { style: 'display:flex;gap:8px' }, startInput,
+          h('button', { type: 'button', class: 'btn primary', onclick: saveStart }, '저장'))),
+      h('div', { class: 'card' },
+        h('h2', null, '홈 화면에 추가'),
+        h('p', { class: 'small' }, '아이폰(사파리): 아래 공유 버튼 → "홈 화면에 추가"'),
+        h('p', { class: 'small' }, '안드로이드(크롬): 오른쪽 위 ⋮ 메뉴 → "홈 화면에 추가" 또는 "앱 설치"')),
+      h('button', { type: 'button', class: 'btn block', onclick: () => { if (window.confirm('로그아웃할까요?')) logout(true); } }, '로그아웃'));
+  }
+
+  // ------------------------------------------------------------------
+  // 시작
+  // ------------------------------------------------------------------
+  async function boot() {
+    $('#logoutBtn').addEventListener('click', () => {
+      if (!confirmLeave()) return;
+      if (window.confirm('로그아웃할까요?')) logout(true);
+    });
+    window.addEventListener('beforeunload', (e) => {
+      if (S.draft.size) { e.preventDefault(); e.returnValue = ''; }
+    });
+
+    const saved = restore();
+    if (saved && saved.token && CFG.SUPABASE_URL) {
+      S.token = saved.token; S.role = saved.role;
+      renderShell();
+      // 토큰이 만료됐으면 api()가 자동으로 로그아웃 처리. 네트워크 오류일 때는 로그인 유지.
+      const me = await run(() => api('gloria_me', { p_token: S.token }));
+      if (me && S.token) S.role = me.role;
+    }
+    renderShell();
+    render();
+
+    if ('serviceWorker' in navigator && location.protocol === 'https:') {
+      navigator.serviceWorker.register('sw.js').catch(() => {});
+    }
+  }
+
+  boot();
+})();

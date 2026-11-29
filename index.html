@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>글로리아 출석</title>
+  <meta name="description" content="세한교회 글로리아 찬양대 출석체크">
+  <meta name="theme-color" content="#1f2a5a">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="글로리아 출석">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="style.css?v=1">
+</head>
+<body>
+  <header class="topbar" id="topbar" hidden>
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">♪</span>
+      <span class="brand-text">글로리아 찬양대</span>
+    </div>
+    <div class="who">
+      <span class="role-badge" id="roleBadge"></span>
+      <button class="link-btn" id="logoutBtn" type="button">로그아웃</button>
+    </div>
+  </header>
+
+  <main id="app" class="app" aria-live="polite"></main>
+
+  <nav class="tabbar" id="tabbar" hidden></nav>
+
+  <div class="toast" id="toast" role="status" hidden></div>
+  <div class="loading" id="loading" hidden><div class="spinner" aria-label="불러오는 중"></div></div>
+
+  <noscript>이 앱을 사용하려면 자바스크립트를 켜 주세요.</noscript>
+
+  <script src="config.js?v=1"></script>
+  <script src="app.js?v=1"></script>
+</body>
+</html>

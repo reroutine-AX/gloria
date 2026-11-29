@@ -1,0 +1,30 @@
+# Supabase 무료 프로젝트가 장기간 미사용으로 일시정지되지 않도록 3일마다 가벼운 요청을 보냅니다.
+# 저장소 Settings > Secrets and variables > Actions 에 SUPABASE_URL, SUPABASE_ANON_KEY 를 등록해야 동작합니다.
+name: Supabase keep-alive
+
+on:
+  schedule:
+    - cron: '17 3 */3 * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Supabase
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "SUPABASE_URL / SUPABASE_ANON_KEY 시크릿이 없어 건너뜁니다."
+            exit 0
+          fi
+          # 존재하지 않는 토큰으로 호출 → AUTH_REQUIRED 응답(정상). 데이터베이스가 깨어 있게 하는 것이 목적.
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+            "${SUPABASE_URL%/}/rest/v1/rpc/gloria_me" \
+            -H "apikey: $SUPABASE_ANON_KEY" \
+            -H "Content-Type: application/json" \
+            -d '{"p_token":"00000000-0000-0000-0000-000000000000"}')
+          echo "HTTP $code"
+          if [ "$code" -ge 500 ]; then exit 1; fi

@@ -106,6 +106,17 @@ create table if not exists gloria.attendance (
 );
 create index if not exists attendance_member_idx on gloria.attendance (member_id);
 
+-- 대원 개인 PIN (해시만 저장). 대원이 삭제되면 함께 삭제
+create table if not exists gloria.member_pins (
+  member_id  bigint primary key references gloria.members (id) on delete cascade,
+  pin_hash   text not null,
+  updated_at timestamptz not null default now()
+);
+
+-- 대원 개인 로그인 세션은 member_id 를 가짐 (role = 'member')
+alter table gloria.sessions
+  add column if not exists member_id bigint references gloria.members (id) on delete cascade;
+
 -- 이중 잠금: API 역할에서 테이블 권한 제거 + RLS(정책 없음 = 외부 접근 전면 차단)
 -- 서버 함수는 테이블 소유자 권한으로 실행되므로 RLS 영향을 받지 않습니다.
 revoke all on all tables in schema gloria from public;
@@ -180,6 +191,10 @@ returns text language plpgsql immutable
 set search_path = gloria, pg_temp
 as $$
 begin
+  if p_role = 'member' then
+    -- 대원 개인 로그인은 본인 현황(gloria_my_*)만 볼 수 있음
+    raise exception 'FORBIDDEN';
+  end if;
   if p_role = 'admin' then
     if p_part is not null and p_part not in ('soprano', 'alto', 'tenor', 'bass') then
       raise exception 'BAD_PART';
@@ -233,6 +248,92 @@ begin
   return 'OK: ' || p_role;
 end $$;
 
+-- 요청한 기기의 IP (Supabase API 게이트웨이가 넘겨주는 헤더 기준)
+create or replace function gloria.client_ip()
+returns text language plpgsql stable
+set search_path = gloria, pg_temp
+as $$
+declare h json;
+begin
+  begin
+    h := nullif(current_setting('request.headers', true), '')::json;
+  exception when others then
+    h := null;
+  end;
+  return coalesce(h ->> 'cf-connecting-ip', h ->> 'x-real-ip',
+                  nullif(btrim(split_part(h ->> 'x-forwarded-for', ',', 1)), ''), 'unknown');
+end $$;
+
+-- 로그인 잠금 확인. 교회 와이파이처럼 여러 명이 같은 IP를 쓰므로
+-- IP 기준은 넉넉하게(10분 30회), 역할/이름 기준으로 촘촘하게 제한
+create or replace function gloria.login_locked(p_ip text, p_key text, p_key_limit int)
+returns boolean language plpgsql volatile security definer
+set search_path = gloria, pg_temp
+as $$
+declare v_ip int; v_key int;
+begin
+  delete from gloria.login_attempts where attempted_at < now() - interval '1 day';
+  delete from gloria.sessions where expires_at < now();
+  select count(*) into v_ip from gloria.login_attempts
+   where ip = p_ip and not success and attempted_at > now() - interval '10 minutes';
+  select count(*) into v_key from gloria.login_attempts
+   where role = p_key and not success and attempted_at > now() - interval '10 minutes';
+  return v_ip >= 30 or v_key >= p_key_limit;
+end $$;
+
+-- 대원 개인 로그인 토큰 확인 → member_id
+create or replace function gloria.auth_member(p_token uuid)
+returns bigint language plpgsql stable security definer
+set search_path = gloria, pg_temp
+as $$
+declare v_id bigint;
+begin
+  if gloria.auth(p_token) <> 'member' then
+    raise exception 'FORBIDDEN';
+  end if;
+  select member_id into v_id from gloria.sessions where token = p_token;
+  if v_id is null then
+    raise exception 'AUTH_REQUIRED';
+  end if;
+  return v_id;
+end $$;
+
+-- 6자리 난수 PIN
+create or replace function gloria.random_pin()
+returns text language sql volatile
+set search_path = gloria, pg_temp
+as $$
+  select lpad(((('x' || encode(extensions.gen_random_bytes(4), 'hex'))::bit(32)::bigint) % 1000000)::text, 6, '0')
+$$;
+
+-- 대원 개인 PIN 설정. 이름이 같은 다른 대원과 같은 PIN은 허용하지 않음(로그인 구분 불가)
+-- p_keep_token: 본인이 바꿀 때 지금 쓰는 로그인은 유지
+create or replace function gloria.set_member_pin(p_member_id bigint, p_pin text, p_keep_token uuid default null)
+returns void language plpgsql volatile security definer
+set search_path = gloria, pg_temp
+as $$
+declare v_name text;
+begin
+  if p_pin is null or p_pin !~ '^[0-9]{4,8}$' then
+    raise exception 'BAD_PIN_FORMAT';
+  end if;
+  select name into v_name from gloria.members where id = p_member_id;
+  if v_name is null then
+    raise exception 'NO_MEMBER';
+  end if;
+  if exists (
+    select 1 from gloria.members m join gloria.member_pins p on p.member_id = m.id
+     where m.id <> p_member_id and m.name = v_name
+       and extensions.crypt(p_pin, p.pin_hash) = p.pin_hash) then
+    raise exception 'PIN_IN_USE';
+  end if;
+  insert into gloria.member_pins (member_id, pin_hash, updated_at)
+  values (p_member_id, extensions.crypt(p_pin, extensions.gen_salt('bf', 8)), now())
+  on conflict (member_id) do update set pin_hash = excluded.pin_hash, updated_at = now();
+  delete from gloria.sessions
+   where member_id = p_member_id and (p_keep_token is null or token <> p_keep_token);
+end $$;
+
 -- ---------------------------------------------------------------------
 -- 공개 API 함수 (웹앱에서 RPC로 호출)
 -- ---------------------------------------------------------------------
@@ -243,33 +344,12 @@ returns json language plpgsql volatile security definer
 set search_path = gloria, pg_temp
 as $$
 declare
-  v_headers json;
-  v_ip text;
-  v_fail_ip int;
-  v_fail_role int;
+  v_ip text := gloria.client_ip();
   v_hash text;
   v_token uuid;
 begin
-  begin
-    v_headers := nullif(current_setting('request.headers', true), '')::json;
-  exception when others then
-    v_headers := null;
-  end;
-  v_ip := coalesce(
-    v_headers ->> 'cf-connecting-ip',
-    v_headers ->> 'x-real-ip',
-    btrim(split_part(v_headers ->> 'x-forwarded-for', ',', 1)),
-    'unknown');
-
-  -- 오래된 기록 정리
-  delete from gloria.login_attempts where attempted_at < now() - interval '1 day';
-  delete from gloria.sessions where expires_at < now();
-
-  select count(*) into v_fail_ip from gloria.login_attempts
-   where ip = v_ip and not success and attempted_at > now() - interval '10 minutes';
-  select count(*) into v_fail_role from gloria.login_attempts
-   where role = p_role and not success and attempted_at > now() - interval '10 minutes';
-  if v_fail_ip >= 5 or v_fail_role >= 20 then
+  -- 같은 역할로 10분 안에 10번 틀리면 잠금
+  if gloria.login_locked(v_ip, left(p_role, 20), 10) then
     return json_build_object('ok', false, 'error', 'LOCKED');
   end if;
 
@@ -297,7 +377,134 @@ returns json language plpgsql stable security definer
 set search_path = gloria, pg_temp
 as $$
 begin
-  return json_build_object('role', gloria.auth(p_token), 'today', gloria.today());
+  return json_build_object(
+    'role', gloria.auth(p_token),
+    'today', gloria.today(),
+    'name', (select m.name from gloria.sessions s join gloria.members m on m.id = s.member_id
+              where s.token = p_token));
+end $$;
+
+-- ===== 대원 개인용 =====
+
+-- 대원 로그인: 이름 + 개인 PIN → 토큰 (본인 현황만 조회 가능)
+create or replace function public.gloria_member_login(p_name text, p_pin text)
+returns json language plpgsql volatile security definer
+set search_path = gloria, pg_temp
+as $$
+declare
+  v_ip text := gloria.client_ip();
+  v_name text := left(btrim(coalesce(p_name, '')), 30);
+  v_key text := 'member:' || left(btrim(coalesce(p_name, '')), 30);
+  v_id bigint;
+  r record;
+  v_token uuid;
+begin
+  -- 같은 이름으로 10분 안에 10번 틀리면 잠금
+  if gloria.login_locked(v_ip, v_key, 10) then
+    return json_build_object('ok', false, 'error', 'LOCKED');
+  end if;
+
+  if p_pin is not null and v_name <> '' then
+    for r in
+      select m.id, p.pin_hash from gloria.members m join gloria.member_pins p on p.member_id = m.id
+       where m.name = v_name
+    loop
+      if extensions.crypt(p_pin, r.pin_hash) = r.pin_hash then
+        v_id := r.id;
+        exit;
+      end if;
+    end loop;
+  end if;
+
+  if v_id is null then
+    insert into gloria.login_attempts (ip, role, success) values (v_ip, v_key, false);
+    return json_build_object('ok', false, 'error', 'BAD_MEMBER_PIN');
+  end if;
+
+  insert into gloria.login_attempts (ip, role, success) values (v_ip, v_key, true);
+  insert into gloria.sessions (role, member_id, expires_at)
+  values ('member', v_id, now() + interval '90 days')
+  returning token into v_token;
+
+  return json_build_object('ok', true, 'token', v_token, 'role', 'member', 'name', v_name);
+end $$;
+
+-- 본인 출석 현황 (시작일 이전·탈퇴일 이후·취소·미래 일정 제외) + 같은 파트 평균
+create or replace function public.gloria_my_status(p_token uuid, p_from date, p_to date)
+returns json language plpgsql volatile security definer
+set search_path = gloria, pg_temp
+as $$
+declare
+  v_id bigint := gloria.auth_member(p_token);
+  me gloria.members;
+  v_to date;
+  v_from date;
+  result json;
+begin
+  if p_from is null or p_to is null or p_to < p_from or p_to - p_from > 4000 then
+    raise exception 'BAD_RANGE';
+  end if;
+  select * into me from gloria.members where id = v_id;
+  v_from := greatest(p_from, me.start_date);
+  v_to := least(p_to, gloria.today(), coalesce(me.end_date, p_to));
+  perform gloria.ensure_sundays(p_from, least(p_to, gloria.today()));
+
+  with mine as (
+    select e.id, e.event_date, e.kind, e.title, a.present
+      from gloria.events e
+      left join gloria.attendance a on a.event_id = e.id and a.member_id = me.id
+     where not e.cancelled and e.event_date between v_from and v_to
+  ), part_elig as (
+    select a.present
+      from gloria.events e
+      join gloria.members m on m.part = me.part and e.event_date >= m.start_date
+                           and (m.end_date is null or e.event_date <= m.end_date)
+      left join gloria.attendance a on a.event_id = e.id and a.member_id = m.id
+     where not e.cancelled and e.event_date between v_from and v_to
+  )
+  select json_build_object(
+    'member', json_build_object('name', me.name, 'part', me.part,
+                                'start_date', me.start_date, 'end_date', me.end_date),
+    'from', v_from,
+    'to', v_to,
+    'summary', (select json_build_object(
+                  'eligible', count(*),
+                  'present', count(*) filter (where present),
+                  'absent', count(*) filter (where not present),
+                  'unchecked', count(*) filter (where present is null)) from mine),
+    'part', (select json_build_object(
+               'present', count(*) filter (where present),
+               'absent', count(*) filter (where not present)) from part_elig),
+    'months', coalesce((
+      select json_agg(row_to_json(t) order by t.month desc)
+        from (select to_char(event_date, 'YYYY-MM') as month,
+                     count(*) as eligible,
+                     count(*) filter (where present) as present,
+                     count(*) filter (where not present) as absent,
+                     count(*) filter (where present is null) as unchecked
+                from mine group by 1) t), '[]'::json),
+    'events', coalesce((
+      select json_agg(json_build_object('event_date', event_date, 'kind', kind, 'title', title, 'present', present)
+                      order by event_date desc, gloria.kind_order(kind) desc)
+        from mine), '[]'::json)
+  ) into result;
+  return result;
+end $$;
+
+-- 본인 PIN 변경 (현재 PIN 확인 필요)
+create or replace function public.gloria_my_change_pin(p_token uuid, p_old text, p_new text)
+returns void language plpgsql volatile security definer
+set search_path = gloria, pg_temp
+as $$
+declare
+  v_id bigint := gloria.auth_member(p_token);
+  v_hash text;
+begin
+  select pin_hash into v_hash from gloria.member_pins where member_id = v_id;
+  if v_hash is null or p_old is null or extensions.crypt(p_old, v_hash) <> v_hash then
+    raise exception 'BAD_OLD_PIN';
+  end if;
+  perform gloria.set_member_pin(v_id, p_new, p_token);
 end $$;
 
 -- 일정 목록 (+ 파트별 체크 현황)
@@ -502,10 +709,51 @@ as $$
 begin
   perform gloria.auth_admin(p_token);
   return coalesce((
-    select json_agg(json_build_object('id', id, 'name', name, 'part', part, 'start_date', start_date,
-                                      'end_date', end_date, 'memo', memo)
-                    order by gloria.part_order(part), name, id)
-      from gloria.members), '[]'::json);
+    select json_agg(json_build_object('id', m.id, 'name', m.name, 'part', m.part, 'start_date', m.start_date,
+                                      'end_date', m.end_date, 'memo', m.memo,
+                                      'has_pin', exists (select 1 from gloria.member_pins p where p.member_id = m.id))
+                    order by gloria.part_order(m.part), m.name, m.id)
+      from gloria.members m), '[]'::json);
+end $$;
+
+-- 대원 개인 PIN 발급(재발급): 6자리 난수를 만들어 한 번만 보여줌
+--  p_member_ids = null 이면 활동 중이면서 PIN이 없는 대원 전체
+create or replace function public.gloria_member_pin_issue(p_token uuid, p_member_ids bigint[])
+returns json language plpgsql volatile security definer
+set search_path = gloria, pg_temp
+as $$
+declare
+  r record;
+  v_pin text;
+  v_try int;
+  v_out jsonb := '[]'::jsonb;
+begin
+  perform gloria.auth_admin(p_token);
+  if p_member_ids is not null and cardinality(p_member_ids) > 300 then
+    raise exception 'BAD_ITEMS';
+  end if;
+  for r in
+    select m.id, m.name, m.part from gloria.members m
+     where (p_member_ids is not null and m.id = any (p_member_ids))
+        or (p_member_ids is null
+            and (m.end_date is null or m.end_date >= gloria.today())
+            and not exists (select 1 from gloria.member_pins p where p.member_id = m.id))
+     order by gloria.part_order(m.part), m.name, m.id
+  loop
+    v_try := 0;
+    loop
+      v_try := v_try + 1;
+      v_pin := gloria.random_pin();
+      begin
+        perform gloria.set_member_pin(r.id, v_pin);
+        exit;
+      exception when raise_exception then
+        if v_try >= 5 then raise; end if;   -- 동명이인과 우연히 겹치면 다시 생성
+      end;
+    end loop;
+    v_out := v_out || jsonb_build_object('id', r.id, 'name', r.name, 'part', r.part, 'pin', v_pin);
+  end loop;
+  return v_out::json;
 end $$;
 
 create or replace function public.gloria_member_save(

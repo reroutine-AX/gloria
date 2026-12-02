@@ -232,6 +232,8 @@ tr.total td { font-weight: 700; }
 .tag.cancel { background: var(--bad-soft); color: var(--bad); }
 .tag.special { background: var(--warn-soft); color: var(--warn); }
 .tag.ended { background: var(--line); color: var(--muted); }
+.tag.ok { background: var(--ok-soft); color: var(--ok); }
+.tag.absent { background: var(--bad-soft); color: var(--bad); }
 .tag.part { background: var(--primary-soft); color: var(--primary); }
 .cancelled .t { text-decoration: line-through; color: var(--muted); }
 

@@ -184,6 +184,16 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--primary); o
 .tile-name { font-weight: 800; font-size: 24px; line-height: 1.2; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: 1px; }
 /* 색을 구분하기 어려운 분을 위해 출석 칸에 작은 체크 표시 */
 .member-tile.p::before { content: "✓"; position: absolute; top: 4px; left: 8px; font-size: 15px; font-weight: 800; }
+.headcount {
+  margin: 0 0 12px; padding: 12px 14px; border-radius: var(--radius);
+  background: var(--primary); color: #fff; text-align: center;
+}
+@media (prefers-color-scheme: dark) { .headcount { color: #11131b; } }
+.hc-main { display: flex; justify-content: center; align-items: baseline; gap: 8px; font-size: 22px; font-weight: 700; }
+.hc-main b { font-size: 44px; line-height: 1; font-weight: 800; }
+.hc-parts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 10px; }
+.hc-parts div { display: flex; flex-direction: column; align-items: center; padding: 6px 0; border-radius: 10px; background: rgba(255,255,255,.14); font-size: 15px; font-weight: 600; }
+.hc-parts b { font-size: 26px; font-weight: 800; }
 .legend {
   position: sticky; top: calc(var(--topbar-h, 56px) + env(safe-area-inset-top)); z-index: 5;
   display: flex; justify-content: center; gap: 18px; margin: 0 0 10px; padding: 8px 10px;

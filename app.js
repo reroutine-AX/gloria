@@ -611,6 +611,16 @@
     const bulk = editable && members.length ? h('div', { class: 'btn-row', style: 'margin-bottom:10px' },
       h('button', { type: 'button', class: 'btn small', onclick: () => setAll(true, false) }, '전원 출석'),
       h('button', { type: 'button', class: 'btn small', onclick: () => { if (window.confirm('모두 결석으로 바꿀까요?')) setAll(false, false); } }, '전원 결석')) : null;
+    // 맨 위: 파트별 총 인원(그 일정 날짜에 활동 중인 대원 기준)
+    const showAll = isAdmin && !S.part;
+    const curPart = proxy ? S.proxyPart : isAdmin ? S.part : S.role;
+    const totalBox = members.length ? h('div', { class: 'headcount' },
+      showAll
+        ? [h('div', { class: 'hc-main' }, h('span', null, '전체'), h('b', null, members.length), h('span', null, '명')),
+          h('div', { class: 'hc-parts' }, PARTS.map(([k, l]) => h('div', null,
+            h('span', null, l), h('b', null, members.filter((x) => x.part === k).length))))]
+        : h('div', { class: 'hc-main' }, h('span', null, PART_NAME[curPart] || ''), h('span', null, '총'),
+          h('b', null, members.length), h('span', null, '명'))) : null;
     const legend = members.length ? h('div', { class: 'legend', 'aria-hidden': 'true' },
       h('span', null, h('i', { class: 'sw p' }), '출석'),
       h('span', null, h('i', { class: 'sw a' }), '결석'),
@@ -642,7 +652,7 @@
     const saveBar = editable ? saveStatusBar() : null;
 
     const title = proxy ? `대리 체크 · ${PART_NAME[S.proxyPart]}` : isAdmin ? '출석 체크 · 현황' : `출석 체크 · ${PART_NAME[S.role]}`;
-    view(h('h1', null, title), head, parts, expiredNote, counter, startHint, bulk, legend, list,
+    view(h('h1', null, title), totalBox, head, parts, expiredNote, counter, startHint, bulk, legend, list,
       editable ? h('p', { class: 'muted small' }, '이름을 누르면 출석(초록), 한 번 더 누르면 결석(빨강)으로 바뀌고 즉시 자동 저장됩니다.') : null,
       saveBar);
   }

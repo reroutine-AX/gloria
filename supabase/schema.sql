@@ -116,7 +116,17 @@ create table if not exists gloria.member_pins (
 alter table gloria.member_pins
   add column if not exists must_change boolean not null default false;
 
--- 대원 개인 로그인 세션은 member_id 를 가짐 (role = 'member')
+-- 임원 지정: 개인 PIN으로 로그인하면 이 역할(파트장/관리자) 화면이 열림. null = 일반 대원
+alter table gloria.members
+  add column if not exists staff_role text;
+do $$ begin
+  if not exists (select 1 from pg_constraint where conname = 'members_staff_role_chk') then
+    alter table gloria.members add constraint members_staff_role_chk
+      check (staff_role in ('soprano', 'alto', 'tenor', 'bass', 'admin'));
+  end if;
+end $$;
+
+-- 대원 개인 로그인 세션은 member_id 를 가짐 (role = 'member' 또는 임원 역할)
 alter table gloria.sessions
   add column if not exists member_id bigint references gloria.members (id) on delete cascade;
 
@@ -291,15 +301,27 @@ set search_path = gloria, pg_temp
 as $$
 declare v_id bigint;
 begin
-  if gloria.auth(p_token) <> 'member' then
-    raise exception 'FORBIDDEN';
-  end if;
+  perform gloria.auth(p_token);
   select member_id into v_id from gloria.sessions where token = p_token;
   if v_id is null then
-    raise exception 'AUTH_REQUIRED';
+    raise exception 'FORBIDDEN';   -- 역할 PIN 로그인(개인 아님)
   end if;
   return v_id;
 end $$;
+
+-- 개인 로그인 세션의 역할: PIN 변경 전이거나 탈퇴했으면 'member', 아니면 임원 역할
+create or replace function gloria.member_session_role(p_member_id bigint)
+returns text language sql stable security definer
+set search_path = gloria, pg_temp
+as $$
+  select case
+           when coalesce(p.must_change, false) then 'member'
+           when m.end_date is not null and m.end_date < gloria.today() then 'member'
+           else coalesce(m.staff_role, 'member')
+         end
+    from gloria.members m left join gloria.member_pins p on p.member_id = m.id
+   where m.id = p_member_id
+$$;
 
 -- 6자리 난수 PIN
 create or replace function gloria.random_pin()
@@ -389,6 +411,7 @@ begin
     'today', gloria.today(),
     'name', (select m.name from gloria.sessions s join gloria.members m on m.id = s.member_id
               where s.token = p_token),
+    'is_member', exists (select 1 from gloria.sessions s where s.token = p_token and s.member_id is not null),
     'must_change', coalesce((select p.must_change from gloria.sessions s
                                join gloria.member_pins p on p.member_id = s.member_id
                               where s.token = p_token), false));
@@ -407,6 +430,7 @@ declare
   v_key text := 'member:' || left(btrim(coalesce(p_name, '')), 30);
   v_id bigint;
   v_must boolean := false;
+  v_role text;
   r record;
   v_token uuid;
 begin
@@ -434,12 +458,13 @@ begin
   end if;
 
   insert into gloria.login_attempts (ip, role, success) values (v_ip, v_key, true);
+  v_role := gloria.member_session_role(v_id);
   insert into gloria.sessions (role, member_id, expires_at)
-  values ('member', v_id, now() + interval '90 days')
+  values (v_role, v_id, now() + interval '90 days')
   returning token into v_token;
 
-  return json_build_object('ok', true, 'token', v_token, 'role', 'member', 'name', v_name,
-                           'must_change', v_must);
+  return json_build_object('ok', true, 'token', v_token, 'role', v_role, 'name', v_name,
+                           'is_member', true, 'must_change', v_must);
 end $$;
 
 -- 본인 출석 현황 (시작일 이전·탈퇴일 이후·취소·미래 일정 제외) + 같은 파트 평균
@@ -524,6 +549,8 @@ begin
     raise exception 'SAME_PIN';
   end if;
   perform gloria.set_member_pin(v_id, p_new, p_token, false);
+  -- 첫 변경이면 이제 임원 역할을 열어 줌
+  update gloria.sessions set role = gloria.member_session_role(v_id) where token = p_token;
 end $$;
 
 -- 일정 목록 (+ 파트별 체크 현황)
@@ -729,7 +756,7 @@ begin
   perform gloria.auth_admin(p_token);
   return coalesce((
     select json_agg(json_build_object('id', m.id, 'name', m.name, 'part', m.part, 'start_date', m.start_date,
-                                      'end_date', m.end_date, 'memo', m.memo,
+                                      'end_date', m.end_date, 'memo', m.memo, 'staff_role', m.staff_role,
                                       'has_pin', exists (select 1 from gloria.member_pins p where p.member_id = m.id),
                                       'must_change', exists (select 1 from gloria.member_pins p
                                                               where p.member_id = m.id and p.must_change))
@@ -806,27 +833,36 @@ begin
   return json_build_object('saved', n, 'failed', v_failed);
 end $$;
 
+drop function if exists public.gloria_member_save(uuid, bigint, text, text, date, date, text);
 create or replace function public.gloria_member_save(
-  p_token uuid, p_id bigint, p_name text, p_part text, p_start date, p_end date, p_memo text)
+  p_token uuid, p_id bigint, p_name text, p_part text, p_start date, p_end date, p_memo text,
+  p_staff_role text default null)
 returns json language plpgsql volatile security definer
 set search_path = gloria, pg_temp
 as $$
-declare v_id bigint;
+declare
+  v_id bigint;
+  v_role text := nullif(p_staff_role, '');
 begin
   perform gloria.auth_admin(p_token);
+  if v_role is not null and v_role not in ('soprano', 'alto', 'tenor', 'bass', 'admin') then
+    raise exception 'BAD_ROLE';
+  end if;
   if p_id is null then
-    insert into gloria.members (name, part, start_date, end_date, memo)
-    values (btrim(p_name), p_part, coalesce(p_start, gloria.today()), p_end, nullif(btrim(p_memo), ''))
+    insert into gloria.members (name, part, start_date, end_date, memo, staff_role)
+    values (btrim(p_name), p_part, coalesce(p_start, gloria.today()), p_end, nullif(btrim(p_memo), ''), v_role)
     returning id into v_id;
   else
     update gloria.members
        set name = btrim(p_name), part = p_part, start_date = coalesce(p_start, start_date),
-           end_date = p_end, memo = nullif(btrim(p_memo), '')
+           end_date = p_end, memo = nullif(btrim(p_memo), ''), staff_role = v_role
      where id = p_id
     returning id into v_id;
     if v_id is null then
       raise exception 'NO_MEMBER';
     end if;
+    -- 임원 지정·해제, 탈퇴일 변경을 이미 로그인된 기기에도 바로 반영
+    update gloria.sessions set role = gloria.member_session_role(v_id) where member_id = v_id;
   end if;
   return json_build_object('id', v_id);
 end $$;

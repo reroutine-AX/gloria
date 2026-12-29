@@ -9,6 +9,10 @@
   const PARTS = [['soprano', '소프라노'], ['alto', '알토'], ['tenor', '테너'], ['bass', '베이스']];
   const PART_NAME = Object.fromEntries(PARTS);
   const ROLE_NAME = { ...PART_NAME, admin: '관리자' };
+  // 임원 지정용 이름
+  const STAFF_ROLE_NAME = {
+    soprano: '소프라노 파트장', alto: '알토 파트장', tenor: '테너 파트장', bass: '베이스 파트장', admin: '관리자 (지휘자·총무)',
+  };
   const PART_ALIAS = {
     '소프라노': 'soprano', '소프': 'soprano', s: 'soprano', soprano: 'soprano',
     '알토': 'alto', a: 'alto', alto: 'alto',
@@ -72,6 +76,7 @@
     // 대원 개인
     name: null,
     mustChange: false,   // 관리자가 정해 준 PIN → 바꾸기 전에는 [내 정보]만 사용
+    isMember: false,     // 개인 PIN 로그인(대원·임원)이면 true → [내 출석]·[내 정보] 사용
     myPreset: '3m',
     // 대원
     memberPart: null,
@@ -263,11 +268,14 @@
     members: { label: '대원', ico: '👥', render: renderMembers, roles: ['admin'] },
     schedule: { label: '일정', ico: '📅', render: renderSchedule, roles: ['admin'] },
     settings: { label: '설정', ico: '⚙', render: renderSettings, roles: ['admin'] },
-    mine: { label: '내 출석', ico: '🙋', render: renderMine, roles: ['member'] },
-    account: { label: '내 정보', ico: '🔑', render: renderAccount, roles: ['member'] },
+    mine: { label: '내 출석', ico: '🙋', render: renderMine, self: true },
+    account: { label: '내 정보', ico: '🔑', render: renderAccount, self: true },
   };
-  const canSee = (t) => !!t && t.roles.includes(S.role) && (!S.mustChange || t === TABS.account);
-  const homeTab = () => (S.role !== 'member' ? 'check' : S.mustChange ? 'account' : 'mine');
+  const isStaff = () => STAFF.includes(S.role);
+  const canSee = (t) => !!t && (t.self ? S.isMember : t.roles.includes(S.role)) && (!S.mustChange || t === TABS.account);
+  // 임원은 탭이 많아지므로 [내 정보]를 탭바에서 빼고 [내 출석] 화면의 버튼·이름표로 들어감
+  const inTabbar = (key, t) => canSee(t) && !(key === 'account' && isStaff() && !S.mustChange);
+  const homeTab = () => (S.mustChange ? 'account' : isStaff() ? 'check' : 'mine');
   function setMustChange(v) {
     S.mustChange = !!v;
     const saved = restore();
@@ -280,10 +288,14 @@
     $('#tabbar').hidden = !logged;
     $('#app').classList.toggle('no-tabs', !logged);
     if (!logged) return;
-    $('#roleBadge').textContent = S.role === 'member' ? (S.name || '대원') : (ROLE_NAME[S.role] || S.role);
+    const badge = $('#roleBadge');
+    badge.textContent = !S.isMember ? (ROLE_NAME[S.role] || S.role)
+      : (S.name || '대원') + (isStaff() ? ` · ${ROLE_NAME[S.role]}` : '');
+    badge.style.cursor = S.isMember ? 'pointer' : '';
+    badge.onclick = S.isMember ? () => go('account') : null;
     const inner = h('div', { class: 'tabbar-inner' },
       Object.entries(TABS)
-        .filter(([, t]) => canSee(t))
+        .filter(([key, t]) => inTabbar(key, t))
         .map(([key, t]) => h('button', {
           type: 'button', class: 'tab' + (S.tab === key ? ' on' : ''),
           'aria-current': S.tab === key ? 'page' : null,
@@ -351,9 +363,10 @@
 
     const enter = (r, extra = {}) => {
       S.token = r.token; S.role = r.role; S.name = r.name || null; S.mustChange = !!r.must_change;
+      S.isMember = !!r.is_member;
       S.tab = homeTab();
       S.part = null; S.eventId = null; S.statPart = null;
-      store({ token: r.token, role: r.role, name: S.name, mustChange: S.mustChange, ...extra });
+      store({ token: r.token, role: r.role, name: S.name, mustChange: S.mustChange, isMember: S.isMember, ...extra });
       try { localStorage.setItem(MODE_KEY, loginMode); } catch (_) { /* 무시 */ }
       renderShell();
       render();
@@ -372,7 +385,7 @@
       enter(r);
     };
 
-    const modeChips = chips([['member', '대원 (개인)'], ['staff', '파트장 · 관리자']], loginMode, (m) => {
+    const modeChips = chips([['member', '개인 PIN'], ['staff', '역할 PIN']], loginMode, (m) => {
       loginMode = m;
       renderLogin();
     });
@@ -391,8 +404,8 @@
         h('label', { class: 'field' }, h('span', null, isMember ? '개인 PIN' : 'PIN 번호'), pin),
         h('button', { type: 'submit', class: 'btn primary block' }, '로그인')),
       h('p', { class: 'muted small center' },
-        isMember ? '처음 PIN은 지휘자·총무가 알려준 번호(예: 휴대폰 번호 뒷 4자리)입니다. 첫 로그인 때 새 PIN으로 바꾸게 됩니다.'
-                 : 'PIN을 모르시면 지휘자 또는 총무에게 문의하세요.')));
+        isMember ? '대원·파트장·임원 모두 이름과 개인 PIN으로 로그인합니다. 처음 PIN은 휴대폰 번호 뒷 4자리 등 안내받은 번호이며, 첫 로그인 때 새 PIN으로 바꿉니다.'
+                 : '역할 PIN은 처음 설정용·비상용입니다. 평소에는 [개인 PIN]으로 로그인하세요.')));
   }
 
   async function logout(callServer = true) {
@@ -400,7 +413,7 @@
       const t = S.token;
       api('gloria_logout', { p_token: t }, { silent: true }).catch(() => {});
     }
-    S.token = null; S.role = null; S.name = null; S.mustChange = false; S.draft.clear(); S.roster = null;
+    S.token = null; S.role = null; S.name = null; S.mustChange = false; S.isMember = false; S.draft.clear(); S.roster = null;
     store(null);
     renderShell();
     render();
@@ -757,7 +770,8 @@
             h('div', { class: 't' }, m.name, h('span', { class: 'tag part' }, PART_NAME[m.part]),
               !isActive(m) ? h('span', { class: 'tag ended' }, '탈퇴') : null,
               isActive(m) && !m.has_pin ? h('span', { class: 'tag special' }, 'PIN 미발급') : null,
-              isActive(m) && m.must_change ? h('span', { class: 'tag' }, 'PIN 변경 전') : null),
+              isActive(m) && m.must_change ? h('span', { class: 'tag' }, 'PIN 변경 전') : null,
+              m.staff_role ? h('span', { class: 'tag ok' }, m.staff_role === 'admin' ? '관리자' : `${PART_NAME[m.staff_role]} 파트장`) : null),
             h('div', { class: 's' }, `시작 ${m.start_date}` + (m.end_date ? ` · 탈퇴 ${m.end_date}` : '') + (m.memo ? ` · ${m.memo}` : ''))),
           h('span', { class: 'muted', 'aria-hidden': 'true' }, '›'))),
         !list.length ? h('div', { class: 'empty' }, all.length ? '조건에 맞는 대원이 없습니다.' : '등록된 대원이 없습니다. [+ 대원 추가] 또는 [일괄 등록]으로 시작하세요.') : null));
@@ -770,6 +784,9 @@
     const start = h('input', { type: 'date', value: m ? m.start_date : today(), required: true });
     const end = h('input', { type: 'date', value: m && m.end_date ? m.end_date : '' });
     const memo = h('input', { type: 'text', value: m && m.memo ? m.memo : '', maxlength: '200', placeholder: '선택 사항' });
+    const staffRole = h('select', null,
+      h('option', { value: '' }, '없음 (일반 대원)'),
+      Object.entries(STAFF_ROLE_NAME).map(([k, l]) => h('option', { value: k, selected: !!m && m.staff_role === k }, l)));
     const initPin = h('input', { type: 'text', inputmode: 'numeric', maxlength: '8', autocomplete: 'off', placeholder: '예: 휴대폰 뒷 4자리' });
     let close;
     const setInit = async () => {
@@ -788,6 +805,7 @@
       const r = await run(() => api('gloria_member_save', {
         p_token: S.token, p_id: m ? m.id : null, p_name: name.value, p_part: part.value,
         p_start: start.value || null, p_end: end.value || null, p_memo: memo.value,
+        p_staff_role: staffRole.value || null,
       }));
       if (!r) return;
       close();
@@ -809,6 +827,8 @@
         h('label', { class: 'field' }, h('span', null, '시작일'), start),
         h('label', { class: 'field' }, h('span', null, '탈퇴일 (활동 중이면 비움)'), end)),
       h('label', { class: 'field' }, h('span', null, '메모'), memo),
+      h('label', { class: 'field' }, h('span', null, '임원 지정'), staffRole),
+      h('p', { class: 'muted small' }, '임원으로 지정하면 이 대원이 개인 PIN으로 로그인했을 때 해당 화면(파트장: 자기 파트 출석체크·통계 / 관리자: 전체 관리)이 열립니다. 바꾸면 로그인된 기기에도 바로 반영됩니다.'),
       h('p', { class: 'muted small' }, '시작일 이전과 탈퇴일 이후의 일정은 출석 명단과 통계에서 자동으로 제외됩니다.'),
       !isNew ? h('div', { class: 'card', style: 'margin:4px 0 14px' },
         h('div', { class: 'card-title' },
@@ -1180,7 +1200,8 @@
       !d.events.length ? h('div', { class: 'empty' }, '이 기간에는 대상 일정이 없습니다.') : null);
 
     view(h('h1', null, '내 출석 현황'), head, big, compare, monthCard, list,
-      h('p', { class: 'muted small' }, '출석률 = 출석 ÷ (출석 + 결석). 취소된 일정과 아직 진행되지 않은 일정은 빠집니다. 기록이 잘못되었으면 파트장에게 알려 주세요.'));
+      h('p', { class: 'muted small' }, '출석률 = 출석 ÷ (출석 + 결석). 취소된 일정과 아직 진행되지 않은 일정은 빠집니다. 기록이 잘못되었으면 파트장에게 알려 주세요.'),
+      isStaff() ? h('button', { type: 'button', class: 'btn block', onclick: () => go('account') }, '🔑 내 정보 · PIN 변경') : null);
   }
 
   function renderAccount() {
@@ -1199,7 +1220,12 @@
       if (!ok) return;
       cur.value = ''; n1.value = ''; n2.value = '';
       toast('PIN을 변경했습니다. 다음 로그인부터 새 PIN을 쓰세요.');
-      if (forced) { setMustChange(false); S.tab = 'mine'; renderShell(); render(); }
+      if (forced) {
+        setMustChange(false);
+        const me = await run(() => api('gloria_me', { p_token: S.token }));
+        if (me) { S.role = me.role; const sv = restore(); if (sv) store({ ...sv, role: me.role }); }
+        S.tab = homeTab(); renderShell(); render();
+      }
     };
     const info = S.myInfo;
     view(h('h1', null, forced ? '새 PIN 정하기' : '내 정보'),
@@ -1239,11 +1265,17 @@
     const saved = restore();
     if (saved && saved.token && CFG.SUPABASE_URL) {
       S.token = saved.token; S.role = saved.role; S.name = saved.name || null; S.mustChange = !!saved.mustChange;
+      S.isMember = !!saved.isMember || saved.role === 'member';
       S.tab = homeTab();
       renderShell();
       // 토큰이 만료됐으면 api()가 자동으로 로그아웃 처리. 네트워크 오류일 때는 로그인 유지.
       const me = await run(() => api('gloria_me', { p_token: S.token }));
-      if (me && S.token) { S.role = me.role; S.name = me.name || null; setMustChange(me.must_change); S.tab = homeTab(); }
+      if (me && S.token) {
+        S.role = me.role; S.name = me.name || null; S.isMember = !!me.is_member || me.role === 'member';
+        setMustChange(me.must_change);
+        const sv = restore(); if (sv) store({ ...sv, role: me.role, isMember: S.isMember });
+        S.tab = homeTab();
+      }
     }
     renderShell();
     render();

@@ -149,6 +149,7 @@ body.no-scroll { overflow: hidden; }
 .bar { flex: 1; height: 14px; border-radius: 7px; background: var(--line); overflow: hidden; }
 .bar i { display: block; height: 100%; background: var(--primary); border-radius: 7px; }
 .bar-row b { flex: none; width: 40px; text-align: right; }
+.mine-row td { font-weight: 800; background: var(--primary-soft); }
 .my-practice { display: flex; align-items: baseline; justify-content: center; gap: 12px; margin-top: 10px; padding: 10px; border-radius: 10px; background: var(--primary-soft); color: var(--primary); font-size: 15px; }
 .my-practice b { font-size: 20px; }
 .player-backdrop {

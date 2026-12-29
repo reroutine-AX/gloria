@@ -963,8 +963,7 @@
   async function practiceReport(preset = 'month', part = null) {
     const t = today();
     const from = preset === 'month' ? `${t.slice(0, 8)}01` : addDays(t, preset === '4w' ? -27 : -6);
-    const isAdmin = S.role === 'admin';
-    const d = await run(() => api('gloria_practice_stats', { p_token: S.token, p_from: from, p_to: t, p_part: isAdmin ? part : null }));
+    const d = await run(() => api('gloria_practice_stats', { p_token: S.token, p_from: from, p_to: t, p_part: part }));
     if (!d) return;
     let close;
     const re = (p, pt) => { close(); practiceReport(p, pt); };
@@ -989,11 +988,11 @@
         h('span', { class: 'bar' }, h('i', { style: `width:${Math.round((n / bmax) * 100)}%` })),
         h('b', null, `${n}명`)))) : null;
 
-    const partTable = d.parts.length > 1 || isAdmin ? h('div', { class: 'card' },
-      h('h2', null, '파트별'),
+    const partTable = !part ? h('div', { class: 'card' },
+      h('h2', null, '파트별 연습'),
       h('div', { class: 'table-wrap' }, h('table', null,
         h('thead', null, h('tr', null, h('th', null, '파트'), h('th', null, '인원'), h('th', null, '참여율'), h('th', null, '1인 평균'), h('th', null, '횟수'))),
-        h('tbody', null, d.parts.map((x) => h('tr', null,
+        h('tbody', null, d.parts.map((x) => h('tr', { class: x.part === S.myPart ? 'mine-row' : null },
           h('td', null, PART_NAME[x.part]), h('td', null, x.members),
           x.hidden ? h('td', { colspan: '3', class: 'muted' }, `${d.min_group}명 미만 · 숨김`)
             : [h('td', null, pct(x.practiced, x.members)), h('td', null, avg(x.open_seconds, x.members)), h('td', null, x.clicks)])))))) : null;
@@ -1007,9 +1006,9 @@
 
     close = openSheet('연습 통계 (익명)', h('div', null,
       chips([['week', '최근 7일'], ['4w', '최근 4주'], ['month', '이번 달']], preset, (v) => re(v, part)),
-      isAdmin ? partChips(part, (p) => re(preset, p)) : null,
+      partChips(part, (p) => re(preset, p)),
       h('p', { class: 'muted small', style: 'margin-top:0' },
-        `${from} ~ ${t} · 개인별 기록은 관리자도 볼 수 없고, 합계·평균으로만 보여 줍니다. 앱 안에서 영상을 연 기록이며 유튜브 앱으로 옮겨서 본 시간은 잴 수 없습니다.`),
+        `${from} ~ ${t} · 모든 대원이 함께 보는 통계입니다. 개인별 기록은 관리자도 볼 수 없고, 합계·평균으로만 보여 줍니다. 앱 안에서 영상을 연 기록이며 유튜브 앱으로 옮겨서 본 시간은 잴 수 없습니다.`),
       summary, dist, partTable, songTable));
   }
 
@@ -1021,6 +1020,7 @@
     if (S.tab !== 'songs') return;
     if (!d) return view(h('h1', null, '연습곡'), h('div', { class: 'empty' }, '불러오지 못했습니다.'));
     const myPart = d.my_part;
+    S.myPart = myPart;
     const mp = S.isMember
       ? await api('gloria_my_practice', { p_token: S.token, p_from: `${t.slice(0, 8)}01`, p_to: t }, { silent: true }).catch(() => null)
       : null;
@@ -1052,12 +1052,12 @@
         isAdmin ? h('div', { class: 'btn-row', style: 'margin-bottom:8px' },
           h('button', { type: 'button', class: 'btn', onclick: songbookManager }, '📚 찬양곡집 관리'),
           h('button', { type: 'button', class: 'btn', onclick: noteManager }, '🏷 비고 항목 관리')) : null,
-        isStaff() ? h('button', { type: 'button', class: 'btn block', onclick: () => practiceReport() }, '📈 연습 통계 (익명)') : null,
+        h('button', { type: 'button', class: 'btn block', onclick: () => practiceReport() }, '📈 파트별 연습 통계'),
         mp ? h('div', { class: 'my-practice' },
           h('span', null, '이번 달 내 연습'), h('b', null, `${mp.clicks}회`), h('b', null, fmtDur(mp.open_seconds))) : null),
       cards.length ? cards : h('div', { class: 'card empty' }, S.songPast ? '지난 연습곡이 없습니다.' : '다가오는 일정에 등록된 연습곡이 없습니다.'),
       !isAdmin ? h('p', { class: 'muted small' }, '▶ 버튼을 누르면 앱 안에 유튜브 화면이 떠서 악보를 보며 연습할 수 있습니다. 연습곡은 지휘자·총무가 등록합니다.') : null,
-      S.isMember ? h('p', { class: 'muted small' }, '앱 안에서 영상을 연 횟수와 시간이 저장됩니다. 개인별 기록은 본인만 볼 수 있고, 지휘자·총무·파트장에게는 이름 없는 파트·전체 통계로만 보입니다.') : null);
+      S.isMember ? h('p', { class: 'muted small' }, '앱 안에서 영상을 연 횟수와 시간이 저장됩니다. 개인별 기록은 본인만 볼 수 있고, 모두에게는 이름 없는 파트·전체 통계로만 보입니다.') : null);
   }
 
   // 일정의 연습곡 편집: 곡마다 [찬송가 | 사용 중인 곡집] 선택, 찬송가면 장수 + 비고 버튼(기타 = 직접 입력)

@@ -1191,16 +1191,20 @@ begin
 end $$;
 
 -- 연습 통계 (익명): 개인 이름·개인별 수치는 절대 내보내지 않고 파트·전체·곡별 합계만
---  관리자: 전체·파트 선택 / 파트장: 자기 파트. 인원이 3명 미만인 묶음은 개인이 드러날 수 있어 수치를 숨김
+--  연습 독려를 위해 로그인한 모든 사람(대원 포함)이 전체·파트별 통계를 볼 수 있음
+--  인원이 3명 미만인 묶음은 개인이 드러날 수 있어 수치를 숨김
 create or replace function public.gloria_practice_stats(p_token uuid, p_from date, p_to date, p_part text)
 returns json language plpgsql stable security definer
 set search_path = gloria, pg_temp
 as $$
 declare
   v_role text := gloria.auth(p_token);
-  v_part text := gloria.allowed_part(v_role, p_part);
+  v_part text := p_part;
   k constant int := 3;
 begin
+  if v_part is not null and v_part not in ('soprano', 'alto', 'tenor', 'bass') then
+    raise exception 'BAD_PART';
+  end if;
   if p_from is null or p_to is null or p_to < p_from or p_to - p_from > 400 then
     raise exception 'BAD_RANGE';
   end if;

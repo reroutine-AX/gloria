@@ -112,6 +112,9 @@ create table if not exists gloria.member_pins (
   pin_hash   text not null,
   updated_at timestamptz not null default now()
 );
+-- 관리자가 정해 준 PIN(초기 PIN·발급 PIN)이면 true → 첫 로그인 때 본인이 바꿔야 함
+alter table gloria.member_pins
+  add column if not exists must_change boolean not null default false;
 
 -- 대원 개인 로그인 세션은 member_id 를 가짐 (role = 'member')
 alter table gloria.sessions
@@ -308,7 +311,10 @@ $$;
 
 -- 대원 개인 PIN 설정. 이름이 같은 다른 대원과 같은 PIN은 허용하지 않음(로그인 구분 불가)
 -- p_keep_token: 본인이 바꿀 때 지금 쓰는 로그인은 유지
-create or replace function gloria.set_member_pin(p_member_id bigint, p_pin text, p_keep_token uuid default null)
+-- p_must_change: 관리자가 정해 준 PIN이면 true (첫 로그인 때 변경 강제)
+drop function if exists gloria.set_member_pin(bigint, text, uuid);
+create or replace function gloria.set_member_pin(p_member_id bigint, p_pin text, p_keep_token uuid default null,
+                                                 p_must_change boolean default false)
 returns void language plpgsql volatile security definer
 set search_path = gloria, pg_temp
 as $$
@@ -327,9 +333,10 @@ begin
        and extensions.crypt(p_pin, p.pin_hash) = p.pin_hash) then
     raise exception 'PIN_IN_USE';
   end if;
-  insert into gloria.member_pins (member_id, pin_hash, updated_at)
-  values (p_member_id, extensions.crypt(p_pin, extensions.gen_salt('bf', 8)), now())
-  on conflict (member_id) do update set pin_hash = excluded.pin_hash, updated_at = now();
+  insert into gloria.member_pins (member_id, pin_hash, updated_at, must_change)
+  values (p_member_id, extensions.crypt(p_pin, extensions.gen_salt('bf', 8)), now(), p_must_change)
+  on conflict (member_id) do update
+    set pin_hash = excluded.pin_hash, updated_at = now(), must_change = excluded.must_change;
   delete from gloria.sessions
    where member_id = p_member_id and (p_keep_token is null or token <> p_keep_token);
 end $$;
@@ -381,7 +388,10 @@ begin
     'role', gloria.auth(p_token),
     'today', gloria.today(),
     'name', (select m.name from gloria.sessions s join gloria.members m on m.id = s.member_id
-              where s.token = p_token));
+              where s.token = p_token),
+    'must_change', coalesce((select p.must_change from gloria.sessions s
+                               join gloria.member_pins p on p.member_id = s.member_id
+                              where s.token = p_token), false));
 end $$;
 
 -- ===== 대원 개인용 =====
@@ -396,6 +406,7 @@ declare
   v_name text := left(btrim(coalesce(p_name, '')), 30);
   v_key text := 'member:' || left(btrim(coalesce(p_name, '')), 30);
   v_id bigint;
+  v_must boolean := false;
   r record;
   v_token uuid;
 begin
@@ -406,11 +417,12 @@ begin
 
   if p_pin is not null and v_name <> '' then
     for r in
-      select m.id, p.pin_hash from gloria.members m join gloria.member_pins p on p.member_id = m.id
+      select m.id, p.pin_hash, p.must_change from gloria.members m join gloria.member_pins p on p.member_id = m.id
        where m.name = v_name
     loop
       if extensions.crypt(p_pin, r.pin_hash) = r.pin_hash then
         v_id := r.id;
+        v_must := r.must_change;
         exit;
       end if;
     end loop;
@@ -426,7 +438,8 @@ begin
   values ('member', v_id, now() + interval '90 days')
   returning token into v_token;
 
-  return json_build_object('ok', true, 'token', v_token, 'role', 'member', 'name', v_name);
+  return json_build_object('ok', true, 'token', v_token, 'role', 'member', 'name', v_name,
+                           'must_change', v_must);
 end $$;
 
 -- 본인 출석 현황 (시작일 이전·탈퇴일 이후·취소·미래 일정 제외) + 같은 파트 평균
@@ -443,6 +456,9 @@ declare
 begin
   if p_from is null or p_to is null or p_to < p_from or p_to - p_from > 4000 then
     raise exception 'BAD_RANGE';
+  end if;
+  if exists (select 1 from gloria.member_pins where member_id = v_id and must_change) then
+    raise exception 'PIN_CHANGE_REQUIRED';
   end if;
   select * into me from gloria.members where id = v_id;
   v_from := greatest(p_from, me.start_date);
@@ -504,7 +520,10 @@ begin
   if v_hash is null or p_old is null or extensions.crypt(p_old, v_hash) <> v_hash then
     raise exception 'BAD_OLD_PIN';
   end if;
-  perform gloria.set_member_pin(v_id, p_new, p_token);
+  if p_new = p_old then
+    raise exception 'SAME_PIN';
+  end if;
+  perform gloria.set_member_pin(v_id, p_new, p_token, false);
 end $$;
 
 -- 일정 목록 (+ 파트별 체크 현황)
@@ -711,7 +730,9 @@ begin
   return coalesce((
     select json_agg(json_build_object('id', m.id, 'name', m.name, 'part', m.part, 'start_date', m.start_date,
                                       'end_date', m.end_date, 'memo', m.memo,
-                                      'has_pin', exists (select 1 from gloria.member_pins p where p.member_id = m.id))
+                                      'has_pin', exists (select 1 from gloria.member_pins p where p.member_id = m.id),
+                                      'must_change', exists (select 1 from gloria.member_pins p
+                                                              where p.member_id = m.id and p.must_change))
                     order by gloria.part_order(m.part), m.name, m.id)
       from gloria.members m), '[]'::json);
 end $$;
@@ -745,7 +766,7 @@ begin
       v_try := v_try + 1;
       v_pin := gloria.random_pin();
       begin
-        perform gloria.set_member_pin(r.id, v_pin);
+        perform gloria.set_member_pin(r.id, v_pin, null, true);
         exit;
       exception when raise_exception then
         if v_try >= 5 then raise; end if;   -- 동명이인과 우연히 겹치면 다시 생성
@@ -754,6 +775,35 @@ begin
     v_out := v_out || jsonb_build_object('id', r.id, 'name', r.name, 'part', r.part, 'pin', v_pin);
   end loop;
   return v_out::json;
+end $$;
+
+-- 초기 PIN 지정(예: 전화번호 뒷 4자리): p_items = [{"id":1,"pin":"1234"}, ...]
+--  지정한 PIN은 첫 로그인 때 반드시 본인이 바꿔야 함. 전화번호 자체는 저장하지 않음
+create or replace function public.gloria_member_pins_set(p_token uuid, p_items jsonb)
+returns json language plpgsql volatile security definer
+set search_path = gloria, pg_temp
+as $$
+declare
+  r jsonb;
+  n int := 0;
+  v_failed jsonb := '[]'::jsonb;
+begin
+  perform gloria.auth_admin(p_token);
+  if jsonb_typeof(p_items) <> 'array' or jsonb_array_length(p_items) > 300 then
+    raise exception 'BAD_ITEMS';
+  end if;
+  for r in select * from jsonb_array_elements(p_items) loop
+    begin
+      perform gloria.set_member_pin((r ->> 'id')::bigint, r ->> 'pin', null, true);
+      n := n + 1;
+    exception when raise_exception then
+      v_failed := v_failed || jsonb_build_object(
+        'id', r ->> 'id',
+        'name', (select name from gloria.members where id = (r ->> 'id')::bigint),
+        'error', sqlerrm);
+    end;
+  end loop;
+  return json_build_object('saved', n, 'failed', v_failed);
 end $$;
 
 create or replace function public.gloria_member_save(
@@ -798,6 +848,8 @@ as $$
 declare
   r jsonb;
   n int := 0;
+  v_id bigint;
+  v_failed jsonb := '[]'::jsonb;
 begin
   perform gloria.auth_admin(p_token);
   if jsonb_typeof(p_rows) <> 'array' or jsonb_array_length(p_rows) > 300 then
@@ -808,10 +860,19 @@ begin
     values (btrim(r ->> 'name'), r ->> 'part',
             coalesce(nullif(r ->> 'start_date', '')::date, gloria.today()),
             nullif(r ->> 'end_date', '')::date,
-            nullif(btrim(r ->> 'memo'), ''));
+            nullif(btrim(r ->> 'memo'), ''))
+    returning id into v_id;
     n := n + 1;
+    -- 초기 PIN(예: 전화번호 뒷 4자리)이 있으면 함께 설정. 전화번호 자체는 저장하지 않음
+    if nullif(r ->> 'pin', '') is not null then
+      begin
+        perform gloria.set_member_pin(v_id, r ->> 'pin', null, true);
+      exception when raise_exception then
+        v_failed := v_failed || jsonb_build_object('id', v_id, 'name', btrim(r ->> 'name'), 'error', sqlerrm);
+      end;
+    end if;
   end loop;
-  return json_build_object('inserted', n);
+  return json_build_object('inserted', n, 'pin_failed', v_failed);
 end $$;
 
 -- ===== 관리자 전용: 일정 관리 =====

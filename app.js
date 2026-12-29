@@ -40,6 +40,14 @@
     BAD_MEMBER_PIN: '이름 또는 개인 PIN이 올바르지 않습니다.',
     BAD_OLD_PIN: '현재 PIN이 올바르지 않습니다.',
     PIN_IN_USE: '사용할 수 없는 PIN입니다. 다른 숫자로 정해 주세요.',
+    PIN_CHANGE_REQUIRED: '처음 받은 PIN을 먼저 바꿔 주세요.',
+    SAME_PIN: '새 PIN은 지금 PIN과 달라야 합니다.',
+  };
+  // 초기 PIN 지정 실패 사유(짧게)
+  const PIN_FAIL = {
+    PIN_IN_USE: '같은 이름의 대원과 PIN이 겹침',
+    BAD_PIN_FORMAT: '숫자 4~8자리가 아님',
+    NO_MEMBER: '대원 없음',
   };
 
   // ------------------------------------------------------------------
@@ -63,6 +71,7 @@
     statSort: 'part',
     // 대원 개인
     name: null,
+    mustChange: false,   // 관리자가 정해 준 PIN → 바꾸기 전에는 [내 정보]만 사용
     myPreset: '3m',
     // 대원
     memberPart: null,
@@ -179,6 +188,10 @@
           logout(false);
           toast(ERR.AUTH_REQUIRED, true);
         }
+        if (raw === 'PIN_CHANGE_REQUIRED' && S.role === 'member') {
+          setMustChange(true);
+          setTimeout(() => { S.tab = 'account'; renderShell(); render(); }, 0);
+        }
         const err = new Error(translateError(raw || `오류 (${res.status})`));
         err.code = raw;
         throw err;
@@ -253,8 +266,13 @@
     mine: { label: '내 출석', ico: '🙋', render: renderMine, roles: ['member'] },
     account: { label: '내 정보', ico: '🔑', render: renderAccount, roles: ['member'] },
   };
-  const canSee = (t) => !!t && t.roles.includes(S.role);
-  const homeTab = () => (S.role === 'member' ? 'mine' : 'check');
+  const canSee = (t) => !!t && t.roles.includes(S.role) && (!S.mustChange || t === TABS.account);
+  const homeTab = () => (S.role !== 'member' ? 'check' : S.mustChange ? 'account' : 'mine');
+  function setMustChange(v) {
+    S.mustChange = !!v;
+    const saved = restore();
+    if (saved && saved.token === S.token) store({ ...saved, mustChange: S.mustChange });
+  }
 
   function renderShell() {
     const logged = !!S.token;
@@ -332,9 +350,10 @@
       }, label));
 
     const enter = (r, extra = {}) => {
-      S.token = r.token; S.role = r.role; S.name = r.name || null; S.tab = homeTab();
+      S.token = r.token; S.role = r.role; S.name = r.name || null; S.mustChange = !!r.must_change;
+      S.tab = homeTab();
       S.part = null; S.eventId = null; S.statPart = null;
-      store({ token: r.token, role: r.role, name: S.name, ...extra });
+      store({ token: r.token, role: r.role, name: S.name, mustChange: S.mustChange, ...extra });
       try { localStorage.setItem(MODE_KEY, loginMode); } catch (_) { /* 무시 */ }
       renderShell();
       render();
@@ -372,7 +391,7 @@
         h('label', { class: 'field' }, h('span', null, isMember ? '개인 PIN' : 'PIN 번호'), pin),
         h('button', { type: 'submit', class: 'btn primary block' }, '로그인')),
       h('p', { class: 'muted small center' },
-        isMember ? '개인 PIN은 지휘자 또는 총무에게 받으세요. 로그인 후 직접 바꿀 수 있습니다.'
+        isMember ? '처음 PIN은 지휘자·총무가 알려준 번호(예: 휴대폰 번호 뒷 4자리)입니다. 첫 로그인 때 새 PIN으로 바꾸게 됩니다.'
                  : 'PIN을 모르시면 지휘자 또는 총무에게 문의하세요.')));
   }
 
@@ -381,7 +400,7 @@
       const t = S.token;
       api('gloria_logout', { p_token: t }, { silent: true }).catch(() => {});
     }
-    S.token = null; S.role = null; S.name = null; S.draft.clear(); S.roster = null;
+    S.token = null; S.role = null; S.name = null; S.mustChange = false; S.draft.clear(); S.roster = null;
     store(null);
     renderShell();
     render();
@@ -721,6 +740,10 @@
           h('button', { type: 'button', class: 'btn primary', onclick: () => memberForm(null) }, '+ 대원 추가'),
           h('button', { type: 'button', class: 'btn', onclick: importForm }, '일괄 등록')),
         h('button', {
+          type: 'button', class: 'btn block', style: 'margin-bottom:10px',
+          onclick: () => initialPinForm(all.filter(isActive)),
+        }, '📱 초기 PIN 일괄 입력 (휴대폰 뒷자리)'),
+        h('button', {
           type: 'button', class: 'btn block', style: 'margin-bottom:10px', disabled: noPinCount === 0,
           onclick: () => issuePins(null, `PIN이 없는 활동 중 대원 ${noPinCount}명에게 개인 PIN을 발급할까요?`),
         }, noPinCount ? `🔑 개인 PIN 일괄 발급 (미발급 ${noPinCount}명)` : '🔑 모든 대원에게 개인 PIN이 있습니다'),
@@ -733,7 +756,8 @@
           h('div', { class: 'list-main' },
             h('div', { class: 't' }, m.name, h('span', { class: 'tag part' }, PART_NAME[m.part]),
               !isActive(m) ? h('span', { class: 'tag ended' }, '탈퇴') : null,
-              isActive(m) && !m.has_pin ? h('span', { class: 'tag special' }, 'PIN 미발급') : null),
+              isActive(m) && !m.has_pin ? h('span', { class: 'tag special' }, 'PIN 미발급') : null,
+              isActive(m) && m.must_change ? h('span', { class: 'tag' }, 'PIN 변경 전') : null),
             h('div', { class: 's' }, `시작 ${m.start_date}` + (m.end_date ? ` · 탈퇴 ${m.end_date}` : '') + (m.memo ? ` · ${m.memo}` : ''))),
           h('span', { class: 'muted', 'aria-hidden': 'true' }, '›'))),
         !list.length ? h('div', { class: 'empty' }, all.length ? '조건에 맞는 대원이 없습니다.' : '등록된 대원이 없습니다. [+ 대원 추가] 또는 [일괄 등록]으로 시작하세요.') : null));
@@ -746,7 +770,18 @@
     const start = h('input', { type: 'date', value: m ? m.start_date : today(), required: true });
     const end = h('input', { type: 'date', value: m && m.end_date ? m.end_date : '' });
     const memo = h('input', { type: 'text', value: m && m.memo ? m.memo : '', maxlength: '200', placeholder: '선택 사항' });
+    const initPin = h('input', { type: 'text', inputmode: 'numeric', maxlength: '8', autocomplete: 'off', placeholder: '예: 휴대폰 뒷 4자리' });
     let close;
+    const setInit = async () => {
+      if (!/^[0-9]{4,8}$/.test(initPin.value)) return toast('초기 PIN은 숫자 4~8자리입니다.', true);
+      if (m.has_pin && !window.confirm(`${m.name} 대원의 PIN을 새 초기 PIN으로 바꿀까요?\n기존 PIN은 더 이상 쓸 수 없고, 로그인된 기기는 로그아웃됩니다.`)) return;
+      const r = await run(() => api('gloria_member_pins_set', { p_token: S.token, p_items: [{ id: m.id, pin: initPin.value }] }));
+      if (!r) return;
+      if (r.failed.length) return toast(`지정하지 못했습니다: ${PIN_FAIL[r.failed[0].error] || r.failed[0].error}`, true);
+      close();
+      toast(`${m.name} 대원의 초기 PIN을 지정했습니다.`);
+      renderMembers();
+    };
     const save = async (e) => {
       e.preventDefault();
       if (!name.value.trim()) return toast('이름을 입력해 주세요.', true);
@@ -778,7 +813,10 @@
       !isNew ? h('div', { class: 'card', style: 'margin:4px 0 14px' },
         h('div', { class: 'card-title' },
           h('b', null, '개인 PIN'),
-          h('span', { class: 'muted small' }, m.has_pin ? '발급됨' : '미발급')),
+          h('span', { class: 'muted small' }, !m.has_pin ? '미발급' : m.must_change ? '발급됨 · 대원이 아직 안 바꿈' : '발급됨 · 대원이 변경함')),
+        h('div', { style: 'display:flex;gap:8px;margin-bottom:8px' },
+          initPin,
+          h('button', { type: 'button', class: 'btn', style: 'flex:none', onclick: setInit }, '초기 PIN 지정')),
         h('button', {
           type: 'button', class: 'btn block',
           onclick: () => {
@@ -787,7 +825,8 @@
               ? `${m.name} 대원의 개인 PIN을 재발급할까요?\n기존 PIN은 더 이상 쓸 수 없고, 로그인된 기기는 로그아웃됩니다.`
               : `${m.name} 대원에게 개인 PIN을 발급할까요?`);
           },
-        }, m.has_pin ? 'PIN 재발급' : 'PIN 발급')) : null,
+        }, m.has_pin ? '난수 PIN 재발급' : '난수 PIN 발급'),
+        h('p', { class: 'muted small', style: 'margin:8px 0 0' }, '어느 쪽이든 대원은 첫 로그인 때 새 PIN으로 바꿔야 합니다.')) : null,
       h('div', { class: 'btn-row' },
         !isNew ? h('button', { type: 'button', class: 'btn danger', onclick: del }, '삭제') : null,
         h('button', { type: 'submit', class: 'btn primary' }, '저장'))));
@@ -828,19 +867,78 @@
       h('p', { class: 'muted small' }, '대원은 로그인 화면에서 "대원 (개인)"을 누르고 이름과 개인 PIN을 입력합니다. 로그인 후 [내 정보]에서 PIN을 바꿀 수 있습니다.')));
   }
 
+  // 초기 PIN 일괄 입력: 대원별로 숫자(예: 휴대폰 번호 뒷 4자리)를 넣으면 PIN만 암호화해 저장
+  //  (휴대폰 번호 자체는 어디에도 저장하지 않음)
+  function initialPinForm(active) {
+    let onlyNoPin = active.some((m) => !m.has_pin);
+    const inputs = new Map();
+    const listBox = h('div');
+    const draw = () => {
+      const rows = active.filter((m) => !onlyNoPin || !m.has_pin);
+      listBox.replaceChildren(...rows.map((m) => {
+        if (!inputs.has(m.id)) {
+          inputs.set(m.id, h('input', {
+            type: 'text', inputmode: 'numeric', maxlength: '8', autocomplete: 'off', placeholder: '0000',
+            style: 'width:110px;flex:none', 'aria-label': `${m.name} 초기 PIN`,
+          }));
+        }
+        return h('div', { class: 'list-item' },
+          h('div', { class: 'list-main' },
+            h('div', { class: 't' }, m.name, h('span', { class: 'tag part' }, PART_NAME[m.part]),
+              m.has_pin ? h('span', { class: 'tag' }, m.must_change ? 'PIN 변경 전' : 'PIN 변경함') : null)),
+          inputs.get(m.id));
+      }), rows.length ? '' : h('div', { class: 'empty' }, '대상 대원이 없습니다.'));
+    };
+    let close;
+    const save = async () => {
+      const items = [];
+      for (const [id, el] of inputs) {
+        const v = el.value.trim();
+        if (!v) continue;
+        if (!/^[0-9]{4,8}$/.test(v)) { el.focus(); return toast('초기 PIN은 숫자 4~8자리입니다.', true); }
+        if (onlyNoPin && active.find((m) => m.id === id).has_pin) continue;
+        items.push({ id, pin: v });
+      }
+      if (!items.length) return toast('입력한 PIN이 없습니다.', true);
+      const overwrite = items.filter((x) => active.find((m) => m.id === x.id).has_pin).length;
+      if (!window.confirm(`${items.length}명의 초기 PIN을 저장할까요?` + (overwrite ? `\n이 중 ${overwrite}명은 지금 쓰는 PIN이 바뀌고 로그아웃됩니다.` : ''))) return;
+      const r = await run(() => api('gloria_member_pins_set', { p_token: S.token, p_items: items }));
+      if (!r) return;
+      close();
+      renderMembers();
+      if (!r.failed.length) return toast(`${r.saved}명의 초기 PIN을 저장했습니다.`);
+      openSheet('일부 저장하지 못했습니다', h('div', null,
+        h('p', null, `저장 ${r.saved}명 · 실패 ${r.failed.length}명`),
+        h('div', { class: 'card' }, r.failed.map((f) => h('div', { class: 'list-item' },
+          h('div', { class: 'list-main' }, h('div', { class: 't' }, f.name || `#${f.id}`),
+            h('div', { class: 's' }, PIN_FAIL[f.error] || f.error))))),
+        h('p', { class: 'muted small' }, '같은 이름의 대원끼리 뒷 4자리가 같으면 로그인 때 구분할 수 없어 저장되지 않습니다. 그 대원은 다른 숫자를 쓰거나 [난수 PIN 발급]을 이용하세요.')));
+    };
+    const toggle = h('label', { class: 'small', style: 'display:flex;gap:6px;align-items:center;margin-bottom:8px' },
+      h('input', { type: 'checkbox', checked: onlyNoPin, onchange: (e) => { onlyNoPin = e.target.checked; draw(); } }),
+      'PIN이 없는 대원만 보기');
+    close = openSheet('초기 PIN 일괄 입력', h('div', null,
+      h('div', { class: 'notice info', style: 'margin:0 0 10px' },
+        '대원별로 휴대폰 번호 뒷 4자리(또는 정한 숫자)를 입력하세요. 휴대폰 번호는 저장되지 않고, 입력한 PIN만 암호화되어 저장됩니다. 대원은 첫 로그인 때 반드시 새 PIN으로 바꿔야 합니다.'),
+      toggle, listBox,
+      h('button', { type: 'button', class: 'btn primary block', style: 'margin-top:12px', onclick: save }, '저장')));
+    draw();
+  }
+
   function importForm() {
-    const ta = h('textarea', { placeholder: '홍길동, 테너, 2026-01-04\n김영희, 소프라노\n이철수, B, 2025-09-07' });
+    const ta = h('textarea', { placeholder: '홍길동, 테너, 2026-01-04, 1234\n김영희, 소프라노, , 5678\n이철수, B, 2025-09-07' });
     const preview = h('div', { class: 'muted small', style: 'margin:8px 0' });
     const parse = () => {
       const rows = []; const errors = [];
       ta.value.split(/\r?\n/).forEach((line, i) => {
         if (!line.trim()) return;
         const cols = line.split(/[,\t]/).map((c) => c.trim());
-        const [nm, pt, sd] = cols;
+        const [nm, pt, sd, pn] = cols;
         const p = PART_ALIAS[(pt || '').toLowerCase()];
         if (!nm || !p) { errors.push(`${i + 1}번째 줄: "${line.trim()}" — 이름과 파트(소프라노/알토/테너/베이스)를 확인하세요.`); return; }
         if (sd && !/^\d{4}-\d{2}-\d{2}$/.test(sd)) { errors.push(`${i + 1}번째 줄: 시작일은 2026-01-04 형식으로 입력하세요.`); return; }
-        rows.push({ name: nm, part: p, start_date: sd || today() });
+        if (pn && !/^[0-9]{4,8}$/.test(pn)) { errors.push(`${i + 1}번째 줄: 초기 PIN은 숫자 4~8자리로 입력하세요.`); return; }
+        rows.push({ name: nm, part: p, start_date: sd || today(), ...(pn ? { pin: pn } : {}) });
       });
       return { rows, errors };
     };
@@ -858,11 +956,17 @@
       const r = await run(() => api('gloria_members_import', { p_token: S.token, p_rows: rows }));
       if (!r) return;
       close();
-      toast(`${r.inserted}명을 등록했습니다.`);
       renderMembers();
+      const failed = r.pin_failed || [];
+      if (!failed.length) return toast(`${r.inserted}명을 등록했습니다.`);
+      openSheet(`${r.inserted}명 등록 · 초기 PIN ${failed.length}명 실패`, h('div', null,
+        h('div', { class: 'card' }, failed.map((f) => h('div', { class: 'list-item' },
+          h('div', { class: 'list-main' }, h('div', { class: 't' }, f.name),
+            h('div', { class: 's' }, PIN_FAIL[f.error] || f.error))))),
+        h('p', { class: 'muted small' }, '대원 등록은 되었고 PIN만 빠졌습니다. [초기 PIN 일괄 입력]에서 다른 숫자로 다시 지정하세요.')));
     };
     close = openSheet('대원 일괄 등록', h('div', null,
-      h('p', { class: 'small muted' }, '한 줄에 한 명씩 "이름, 파트, 시작일" 순서로 입력하세요. 시작일을 비우면 오늘 날짜로 등록됩니다. 엑셀에서 세 열을 복사해 붙여넣어도 됩니다.'),
+      h('p', { class: 'small muted' }, '한 줄에 한 명씩 "이름, 파트, 시작일, 초기 PIN" 순서로 입력하세요. 시작일을 비우면 오늘 날짜, 초기 PIN(예: 휴대폰 뒷 4자리)은 비워도 됩니다. 엑셀에서 열을 복사해 붙여넣어도 됩니다. 휴대폰 번호는 저장되지 않습니다.'),
       ta, preview,
       h('button', { type: 'button', class: 'btn primary block', onclick: submit }, '등록')));
     update();
@@ -1081,7 +1185,8 @@
 
   function renderAccount() {
     const mk = (ph) => h('input', { type: 'password', inputmode: 'numeric', maxlength: '8', autocomplete: 'off', placeholder: ph });
-    const cur = mk('지금 쓰는 PIN');
+    const forced = S.mustChange;
+    const cur = mk(forced ? '처음 받은 PIN' : '지금 쓰는 PIN');
     const n1 = mk('숫자 4~8자리');
     const n2 = mk('한 번 더 입력');
     const save = async (e) => {
@@ -1089,20 +1194,24 @@
       if (!/^[0-9]{4,8}$/.test(cur.value)) return toast('현재 PIN을 입력해 주세요.', true);
       if (!/^[0-9]{4,8}$/.test(n1.value)) return toast('새 PIN은 숫자 4~8자리여야 합니다.', true);
       if (n1.value !== n2.value) return toast('새 PIN 두 개가 서로 다릅니다.', true);
+      if (n1.value === cur.value) return toast(ERR.SAME_PIN, true);
       const ok = await run(() => api('gloria_my_change_pin', { p_token: S.token, p_old: cur.value, p_new: n1.value }).then(() => true));
       if (!ok) return;
       cur.value = ''; n1.value = ''; n2.value = '';
       toast('PIN을 변경했습니다. 다음 로그인부터 새 PIN을 쓰세요.');
+      if (forced) { setMustChange(false); S.tab = 'mine'; renderShell(); render(); }
     };
     const info = S.myInfo;
-    view(h('h1', null, '내 정보'),
+    view(h('h1', null, forced ? '새 PIN 정하기' : '내 정보'),
+      forced ? h('div', { class: 'notice warn' },
+        '처음 받은 PIN(휴대폰 뒷 4자리 등)은 다른 사람이 짐작하기 쉽습니다. 나만 아는 새 PIN으로 바꾸면 출석 현황을 볼 수 있습니다.') : null,
       h('div', { class: 'card' },
         h('div', { class: 't', style: 'font-weight:700;font-size:18px' }, S.name || '',
           info ? h('span', { class: 'tag part' }, PART_NAME[info.part]) : null),
         info ? h('div', { class: 'muted small' }, `시작일 ${info.start_date}` + (info.end_date ? ` · 탈퇴일 ${info.end_date}` : '')) : null),
       h('form', { class: 'card', onsubmit: save },
         h('h2', null, '개인 PIN 변경'),
-        h('label', { class: 'field' }, h('span', null, '현재 PIN'), cur),
+        h('label', { class: 'field' }, h('span', null, forced ? '처음 받은 PIN' : '현재 PIN'), cur),
         h('div', { class: 'row-2' },
           h('label', { class: 'field' }, h('span', null, '새 PIN'), n1),
           h('label', { class: 'field' }, h('span', null, '새 PIN 확인'), n2)),
@@ -1129,12 +1238,12 @@
 
     const saved = restore();
     if (saved && saved.token && CFG.SUPABASE_URL) {
-      S.token = saved.token; S.role = saved.role; S.name = saved.name || null;
+      S.token = saved.token; S.role = saved.role; S.name = saved.name || null; S.mustChange = !!saved.mustChange;
       S.tab = homeTab();
       renderShell();
       // 토큰이 만료됐으면 api()가 자동으로 로그아웃 처리. 네트워크 오류일 때는 로그인 유지.
       const me = await run(() => api('gloria_me', { p_token: S.token }));
-      if (me && S.token) { S.role = me.role; S.name = me.name || null; S.tab = homeTab(); }
+      if (me && S.token) { S.role = me.role; S.name = me.name || null; setMustChange(me.must_change); S.tab = homeTab(); }
     }
     renderShell();
     render();

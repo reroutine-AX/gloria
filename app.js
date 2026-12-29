@@ -46,6 +46,8 @@
     PIN_IN_USE: '사용할 수 없는 PIN입니다. 다른 숫자로 정해 주세요.',
     PIN_CHANGE_REQUIRED: '처음 받은 PIN을 먼저 바꿔 주세요.',
     SAME_PIN: '새 PIN은 지금 PIN과 달라야 합니다.',
+    NO_DELEGATION: '오늘 이 파트의 대리 체크 권한이 없습니다.',
+    NO_MEMBER_PIN: '개인 PIN이 없는 대원은 대리인으로 지정할 수 없습니다.',
   };
   // 초기 PIN 지정 실패 사유(짧게)
   const PIN_FAIL = {
@@ -77,6 +79,9 @@
     name: null,
     mustChange: false,   // 관리자가 정해 준 PIN → 바꾸기 전에는 [내 정보]만 사용
     isMember: false,     // 개인 PIN 로그인(대원·임원)이면 true → [내 출석]·[내 정보] 사용
+    proxyParts: [],      // 오늘 대리 체크를 맡은 파트
+    proxyEvents: [],
+    proxyPart: null,
     myPreset: '3m',
     // 대원
     memberPart: null,
@@ -265,6 +270,7 @@
   const TABS = {
     check: { label: '출석', ico: '✓', render: renderCheck, roles: STAFF },
     stats: { label: '통계', ico: '📊', render: renderStats, roles: STAFF },
+    proxy: { label: '대리 체크', ico: '🤝', render: renderCheck, proxy: true },
     members: { label: '대원', ico: '👥', render: renderMembers, roles: ['admin'] },
     schedule: { label: '일정', ico: '📅', render: renderSchedule, roles: ['admin'] },
     settings: { label: '설정', ico: '⚙', render: renderSettings, roles: ['admin'] },
@@ -272,10 +278,20 @@
     account: { label: '내 정보', ico: '🔑', render: renderAccount, self: true },
   };
   const isStaff = () => STAFF.includes(S.role);
-  const canSee = (t) => !!t && (t.self ? S.isMember : t.roles.includes(S.role)) && (!S.mustChange || t === TABS.account);
+  const canSee = (t) => !!t
+    && (t.proxy ? S.isMember && S.proxyParts.length > 0 : t.self ? S.isMember : t.roles.includes(S.role))
+    && (!S.mustChange || t === TABS.account);
   // 임원은 탭이 많아지므로 [내 정보]를 탭바에서 빼고 [내 출석] 화면의 버튼·이름표로 들어감
   const inTabbar = (key, t) => canSee(t) && !(key === 'account' && isStaff() && !S.mustChange);
-  const homeTab = () => (S.mustChange ? 'account' : isStaff() ? 'check' : 'mine');
+  const homeTab = () => (S.mustChange ? 'account' : isStaff() ? 'check' : S.proxyParts.length ? 'proxy' : 'mine');
+  // 대리인: 오늘 맡은 파트 확인 (개인 로그인만)
+  async function loadProxy() {
+    if (!S.isMember || S.mustChange || !S.token) { S.proxyParts = []; S.proxyEvents = []; return; }
+    const r = await api('gloria_my_delegations', { p_token: S.token }, { silent: true }).catch(() => null);
+    S.proxyParts = (r && r.parts) || [];
+    S.proxyEvents = (r && r.events) || [];
+    if (!S.proxyParts.includes(S.proxyPart)) S.proxyPart = S.proxyParts[0] || null;
+  }
   function setMustChange(v) {
     S.mustChange = !!v;
     const saved = restore();
@@ -364,12 +380,15 @@
     const enter = (r, extra = {}) => {
       S.token = r.token; S.role = r.role; S.name = r.name || null; S.mustChange = !!r.must_change;
       S.isMember = !!r.is_member;
-      S.tab = homeTab();
+      S.proxyParts = []; S.proxyEvents = [];
       S.part = null; S.eventId = null; S.statPart = null;
       store({ token: r.token, role: r.role, name: S.name, mustChange: S.mustChange, isMember: S.isMember, ...extra });
       try { localStorage.setItem(MODE_KEY, loginMode); } catch (_) { /* 무시 */ }
-      renderShell();
-      render();
+      loadProxy().then(() => {
+        S.tab = homeTab();
+        renderShell();
+        render();
+      });
     };
 
     const submit = async (e) => {
@@ -413,7 +432,8 @@
       const t = S.token;
       api('gloria_logout', { p_token: t }, { silent: true }).catch(() => {});
     }
-    S.token = null; S.role = null; S.name = null; S.mustChange = false; S.isMember = false; S.draft.clear(); S.roster = null;
+    S.token = null; S.role = null; S.name = null; S.mustChange = false; S.isMember = false;
+    S.proxyParts = []; S.proxyEvents = []; S.proxyPart = null; S.draft.clear(); S.roster = null;
     store(null);
     renderShell();
     render();
@@ -434,10 +454,17 @@
     return s;
   }
 
+  const isProxy = () => S.tab === 'proxy';
+
   async function loadEvents() {
     const t = today();
-    const list = await api('gloria_events', { p_token: S.token, p_from: addDays(t, -63), p_to: addDays(t, 14) });
-    S.events = (list || []).slice().reverse(); // 최근 일정이 위로
+    if (isProxy()) {
+      await loadProxy();
+      S.events = S.proxyEvents.slice();
+    } else {
+      const list = await api('gloria_events', { p_token: S.token, p_from: addDays(t, -63), p_to: addDays(t, 14) });
+      S.events = (list || []).slice().reverse(); // 최근 일정이 위로
+    }
     if (!S.events.some((e) => e.id === S.eventId)) {
       // 기본 선택: 이미 시작된 가장 최근 일정 (오늘 오후 연습은 낮 12시 이후부터)
       const afternoon = new Date().getHours() >= 12;
@@ -448,6 +475,12 @@
   }
 
   async function loadRoster() {
+    if (isProxy()) {
+      S.roster = S.eventId && S.proxyPart
+        ? await api('gloria_proxy_roster', { p_token: S.token, p_event_id: S.eventId, p_part: S.proxyPart })
+        : null;
+      return;
+    }
     S.roster = S.eventId
       ? await api('gloria_roster', { p_token: S.token, p_event_id: S.eventId, p_part: S.role === 'admin' ? S.part : null })
       : null;
@@ -457,7 +490,7 @@
     const ok = await run(async () => { await loadEvents(); await loadRoster(); return true; });
     if (!ok) return view(h('div', { class: 'empty' }, '불러오지 못했습니다.'),
       h('button', { class: 'btn block', type: 'button', onclick: () => render() }, '다시 시도'));
-    if (S.tab !== 'check') return;
+    if (S.tab !== 'check' && S.tab !== 'proxy') return;
     drawCheck();
   }
 
@@ -467,10 +500,14 @@
 
   function drawCheck() {
     const ev = S.events.find((e) => e.id === S.eventId);
-    const isAdmin = S.role === 'admin';
+    const proxy = isProxy();
+    const isAdmin = !proxy && S.role === 'admin';
 
+    if (proxy && !S.proxyParts.length) {
+      return view(h('h1', null, '대리 체크'), h('div', { class: 'card empty' }, '오늘 맡은 대리 체크가 없습니다.'));
+    }
     if (!ev) {
-      return view(h('h1', null, '출석 체크'),
+      return view(h('h1', null, proxy ? '대리 체크' : '출석 체크'),
         h('div', { class: 'card empty' }, '표시할 일정이 없습니다.',
           isAdmin ? h('div', { class: 'small' }, '설정 탭에서 "자동 일정 시작일"을 확인하세요.') : null));
     }
@@ -505,6 +542,21 @@
       !ev.cancelled && ev.event_date > today() ? h('div', { class: 'notice warn' }, '아직 진행되지 않은 일정입니다. 당일부터 체크할 수 있습니다.') : null);
 
     const parts = [];
+    if (proxy) {
+      parts.push(h('div', { class: 'notice info', style: 'margin:0 0 12px' },
+        '오늘 하루만 위임받은 대리 체크입니다. 오늘 일정만 체크할 수 있고, 자정이 지나면 권한이 자동으로 사라집니다.'));
+      if (S.proxyParts.length > 1) {
+        parts.push(chips(S.proxyParts.map((k) => [k, PART_NAME[k]]), S.proxyPart, async (k) => {
+          if (!confirmLeave()) return;
+          S.proxyPart = k;
+          await run(loadRoster);
+          drawCheck();
+        }));
+      }
+    } else if (isStaff()) {
+      parts.push(h('button', { type: 'button', class: 'btn block', style: 'margin-bottom:12px', onclick: delegationSheet },
+        '🤝 대리 체크 지정 (파트장이 못 나오는 날)'));
+    }
     if (isAdmin) {
       parts.push(partChips(S.part, async (p) => {
         if (!confirmLeave()) return;
@@ -572,7 +624,7 @@
         S.draft.size ? h('button', { type: 'button', class: 'btn', onclick: () => { S.draft.clear(); drawCheck(); } }, '되돌리기') : null,
         h('button', { type: 'button', class: 'btn primary', disabled: S.draft.size === 0, onclick: saveAttendance }, '저장'))) : null;
 
-    const title = isAdmin ? '출석 체크 · 현황' : `출석 체크 · ${PART_NAME[S.role]}`;
+    const title = proxy ? `대리 체크 · ${PART_NAME[S.proxyPart]}` : isAdmin ? '출석 체크 · 현황' : `출석 체크 · ${PART_NAME[S.role]}`;
     view(h('h1', null, title), head, parts, counter, bulk, list,
       editable ? h('p', { class: 'muted small' }, '버튼을 한 번 더 누르면 미체크로 돌아갑니다. 변경 후 꼭 [저장]을 눌러 주세요.') : null,
       saveBar);
@@ -602,10 +654,76 @@
             h('td', null, rateEl(tP, tC - tP)))))));
   }
 
+  // 대리 체크 지정: 날짜(하루) + 파트 + 대원. 관리자는 모든 파트, 파트장은 자기 파트만
+  async function delegationSheet() {
+    const d = await run(() => api('gloria_delegations', { p_token: S.token }));
+    if (!d) return;
+    const isAdmin = S.role === 'admin';
+    const date = h('input', { type: 'date', value: today(), min: today(), max: addDays(today(), 60) });
+    const part = isAdmin
+      ? h('select', null, PARTS.map(([k, l]) => h('option', { value: k }, l)))
+      : null;
+    const myPart = () => (isAdmin ? part.value : S.role);
+    const who = h('select');
+    const fillWho = () => {
+      // 같은 파트 대원을 위에, 그 외 대원은 아래에
+      const p = myPart();
+      const same = d.candidates.filter((c) => c.part === p);
+      const other = d.candidates.filter((c) => c.part !== p);
+      who.replaceChildren(
+        h('option', { value: '' }, '대원 선택'),
+        same.length ? h('optgroup', { label: `${PART_NAME[p]} 대원` }, same.map((c) => h('option', { value: String(c.id) }, c.name))) : null,
+        other.length ? h('optgroup', { label: '다른 파트' }, other.map((c) => h('option', { value: String(c.id) }, `${c.name} (${PART_NAME[c.part]})`))) : null);
+    };
+    if (part) part.addEventListener('change', fillWho);
+    fillWho();
+    let close;
+    const add = async () => {
+      if (!date.value) return toast('날짜를 고르세요.', true);
+      if (!who.value) return toast('대리인을 고르세요.', true);
+      const r = await run(() => api('gloria_delegation_add', {
+        p_token: S.token, p_date: date.value, p_part: myPart(), p_member_id: Number(who.value),
+      }));
+      if (!r) return;
+      close();
+      toast('대리인을 지정했습니다.');
+      delegationSheet();
+    };
+    const del = async (x) => {
+      if (!window.confirm(`${fmtDate(x.date)} ${PART_NAME[x.part]} 대리인 ${x.name} 지정을 취소할까요?`)) return;
+      const r = await run(() => api('gloria_delegation_delete', { p_token: S.token, p_id: x.id }).then(() => true));
+      if (!r) return;
+      close();
+      toast('취소했습니다.');
+      delegationSheet();
+    };
+    close = openSheet('대리 체크 지정', h('div', null,
+      h('p', { class: 'muted small', style: 'margin-top:0' },
+        '지정한 날짜 하루 동안만, 그 대원이 개인 PIN으로 로그인하면 [대리 체크] 탭에서 해당 파트의 그날 출석을 체크할 수 있습니다. 다음 날이면 자동으로 사라집니다.'),
+      h('div', { class: 'row-2' },
+        h('label', { class: 'field' }, h('span', null, '날짜'), date),
+        isAdmin ? h('label', { class: 'field' }, h('span', null, '파트'), part)
+          : h('div', { class: 'field' }, h('span', null, '파트'), h('div', { style: 'padding:10px 0;font-weight:700' }, PART_NAME[S.role]))),
+      h('label', { class: 'field' }, h('span', null, '대리인'), who),
+      !d.candidates.length ? h('div', { class: 'notice warn', style: 'margin:0 0 10px' }, '개인 PIN이 있는 대원이 없습니다. 관리자가 먼저 개인 PIN을 정해 주세요.') : null,
+      h('button', { type: 'button', class: 'btn primary block', onclick: add }, '지정'),
+      h('h2', { style: 'margin-top:18px' }, '예정된 대리 지정'),
+      d.items.length
+        ? h('div', { class: 'card' }, d.items.map((x) => h('div', { class: 'list-item' },
+          h('div', { class: 'list-main' },
+            h('div', { class: 't' }, `${fmtDate(x.date)}`, h('span', { class: 'tag part' }, PART_NAME[x.part]),
+              x.date === today() ? h('span', { class: 'tag ok' }, '오늘') : null),
+            h('div', { class: 's' }, `대리인 ${x.name}` + (x.member_part !== x.part ? ` (${PART_NAME[x.member_part]})` : ''))),
+          h('button', { type: 'button', class: 'btn small danger', onclick: () => del(x) }, '취소'))))
+        : h('div', { class: 'empty' }, '예정된 지정이 없습니다.')));
+  }
+
   async function saveAttendance() {
     if (!S.draft.size) return;
     const items = [...S.draft.entries()].map(([member_id, present]) => ({ member_id, present }));
-    const r = await run(() => api('gloria_save_attendance', { p_token: S.token, p_event_id: S.eventId, p_items: items }));
+    const r = await run(() => (isProxy()
+      ? api('gloria_proxy_save', { p_token: S.token, p_event_id: S.eventId, p_part: S.proxyPart, p_items: items })
+      : api('gloria_save_attendance', { p_token: S.token, p_event_id: S.eventId, p_items: items })));
     if (!r) return;
     S.draft.clear();
     toast(`저장했습니다 (${r.saved}명)`);
@@ -1224,6 +1342,7 @@
         setMustChange(false);
         const me = await run(() => api('gloria_me', { p_token: S.token }));
         if (me) { S.role = me.role; const sv = restore(); if (sv) store({ ...sv, role: me.role }); }
+        await loadProxy();
         S.tab = homeTab(); renderShell(); render();
       }
     };
@@ -1274,6 +1393,7 @@
         S.role = me.role; S.name = me.name || null; S.isMember = !!me.is_member || me.role === 'member';
         setMustChange(me.must_change);
         const sv = restore(); if (sv) store({ ...sv, role: me.role, isMember: S.isMember });
+        await loadProxy();
         S.tab = homeTab();
       }
     }

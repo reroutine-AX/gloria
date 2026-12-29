@@ -126,6 +126,18 @@ do $$ begin
   end if;
 end $$;
 
+-- 하루 단위 대리 출석 위임: 그날(delegate_date)에만 해당 파트 출석을 체크할 수 있음
+create table if not exists gloria.delegations (
+  id            bigint generated always as identity primary key,
+  delegate_date date   not null,
+  part          text   not null check (part in ('soprano', 'alto', 'tenor', 'bass')),
+  member_id     bigint not null references gloria.members (id) on delete cascade,
+  created_by    text,
+  created_at    timestamptz not null default now(),
+  unique (delegate_date, part, member_id)
+);
+create index if not exists delegations_member_idx on gloria.delegations (member_id, delegate_date);
+
 -- 대원 개인 로그인 세션은 member_id 를 가짐 (role = 'member' 또는 임원 역할)
 alter table gloria.sessions
   add column if not exists member_id bigint references gloria.members (id) on delete cascade;
@@ -621,13 +633,12 @@ begin
     ), '[]'::json));
 end $$;
 
--- 출석 저장: p_items = [{"member_id": 1, "present": true|false|null}, ...]
-create or replace function public.gloria_save_attendance(p_token uuid, p_event_id bigint, p_items jsonb)
+-- 출석 저장 공통 처리. p_part = null 이면 전체 파트, 아니면 그 파트 대원만 허용
+create or replace function gloria.save_attendance_items(p_event_id bigint, p_items jsonb, p_part text, p_by text)
 returns json language plpgsql volatile security definer
 set search_path = gloria, pg_temp
 as $$
 declare
-  v_role text := gloria.auth(p_token);
   ev gloria.events;
   it jsonb;
   m gloria.members;
@@ -653,7 +664,7 @@ begin
     if not found then
       raise exception 'NO_MEMBER';
     end if;
-    if v_role <> 'admin' and m.part <> v_role then
+    if p_part is not null and m.part <> p_part then
       raise exception 'FORBIDDEN';
     end if;
     if m.start_date > ev.event_date or (m.end_date is not null and m.end_date < ev.event_date) then
@@ -665,7 +676,7 @@ begin
       delete from gloria.attendance where event_id = ev.id and member_id = m.id;
     else
       insert into gloria.attendance (event_id, member_id, present, checked_by, updated_at)
-      values (ev.id, m.id, v_present, v_role, now())
+      values (ev.id, m.id, v_present, p_by, now())
       on conflict (event_id, member_id)
       do update set present = excluded.present, checked_by = excluded.checked_by, updated_at = now();
     end if;
@@ -673,6 +684,193 @@ begin
   end loop;
 
   return json_build_object('saved', v_saved);
+end $$;
+
+-- 출석 저장: p_items = [{"member_id": 1, "present": true|false|null}, ...]
+create or replace function public.gloria_save_attendance(p_token uuid, p_event_id bigint, p_items jsonb)
+returns json language plpgsql volatile security definer
+set search_path = gloria, pg_temp
+as $$
+declare
+  v_role text := gloria.auth(p_token);
+  v_part text := gloria.allowed_part(v_role, null);
+  v_by text;
+begin
+  -- 기록자: 개인 로그인이면 이름까지 남김(감사 추적)
+  select v_role || coalesce(':' || m.name, '') into v_by
+    from gloria.sessions s left join gloria.members m on m.id = s.member_id
+   where s.token = p_token;
+  return gloria.save_attendance_items(p_event_id, p_items, v_part, v_by);
+end $$;
+
+-- ===== 하루 단위 대리 출석 =====
+
+-- 대리 지정 권한 확인: 관리자는 모든 파트, 파트장은 자기 파트만
+create or replace function gloria.can_delegate(p_role text, p_part text)
+returns void language plpgsql immutable
+set search_path = gloria, pg_temp
+as $$
+begin
+  if p_part is null or p_part not in ('soprano', 'alto', 'tenor', 'bass') then
+    raise exception 'BAD_PART';
+  end if;
+  if p_role = 'admin' or p_role = p_part then
+    return;
+  end if;
+  raise exception 'FORBIDDEN';
+end $$;
+
+-- 대리 지정 목록(오늘 이후) + 지정 가능한 대원(개인 PIN이 있는 활동 대원)
+create or replace function public.gloria_delegations(p_token uuid)
+returns json language plpgsql stable security definer
+set search_path = gloria, pg_temp
+as $$
+declare
+  v_role text := gloria.auth(p_token);
+  v_part text := gloria.allowed_part(v_role, null);
+begin
+  return json_build_object(
+    'items', coalesce((
+      select json_agg(json_build_object('id', d.id, 'date', d.delegate_date, 'part', d.part,
+                                        'member_id', m.id, 'name', m.name, 'member_part', m.part)
+                      order by d.delegate_date, gloria.part_order(d.part), m.name)
+        from gloria.delegations d join gloria.members m on m.id = d.member_id
+       where d.delegate_date >= gloria.today()
+         and (v_part is null or d.part = v_part)), '[]'::json),
+    'candidates', coalesce((
+      select json_agg(json_build_object('id', m.id, 'name', m.name, 'part', m.part)
+                      order by gloria.part_order(m.part), m.name, m.id)
+        from gloria.members m
+       where (m.end_date is null or m.end_date >= gloria.today())
+         and exists (select 1 from gloria.member_pins p where p.member_id = m.id)), '[]'::json));
+end $$;
+
+create or replace function public.gloria_delegation_add(p_token uuid, p_date date, p_part text, p_member_id bigint)
+returns json language plpgsql volatile security definer
+set search_path = gloria, pg_temp
+as $$
+declare
+  v_role text := gloria.auth(p_token);
+  v_id bigint;
+  m gloria.members;
+begin
+  perform gloria.can_delegate(v_role, p_part);
+  if p_date is null or p_date < gloria.today() or p_date > gloria.today() + 60 then
+    raise exception 'BAD_DATE';
+  end if;
+  select * into m from gloria.members where id = p_member_id;
+  if not found then
+    raise exception 'NO_MEMBER';
+  end if;
+  if m.start_date > p_date or (m.end_date is not null and m.end_date < p_date) then
+    raise exception 'NOT_ACTIVE_MEMBER';
+  end if;
+  if not exists (select 1 from gloria.member_pins where member_id = m.id) then
+    raise exception 'NO_MEMBER_PIN';
+  end if;
+  insert into gloria.delegations (delegate_date, part, member_id, created_by)
+  values (p_date, p_part, m.id, v_role)
+  on conflict (delegate_date, part, member_id) do nothing
+  returning id into v_id;
+  return json_build_object('id', v_id);
+end $$;
+
+create or replace function public.gloria_delegation_delete(p_token uuid, p_id bigint)
+returns void language plpgsql volatile security definer
+set search_path = gloria, pg_temp
+as $$
+declare
+  v_role text := gloria.auth(p_token);
+  v_part text;
+begin
+  select part into v_part from gloria.delegations where id = p_id;
+  if v_part is null then
+    return;
+  end if;
+  perform gloria.can_delegate(v_role, v_part);
+  delete from gloria.delegations where id = p_id;
+end $$;
+
+-- 대리인 본인: 오늘 맡은 파트와 오늘 일정
+create or replace function public.gloria_my_delegations(p_token uuid)
+returns json language plpgsql volatile security definer
+set search_path = gloria, pg_temp
+as $$
+declare
+  v_id bigint := gloria.auth_member(p_token);
+begin
+  if exists (select 1 from gloria.member_pins where member_id = v_id and must_change) then
+    return json_build_object('parts', '[]'::json, 'events', '[]'::json);
+  end if;
+  perform gloria.ensure_sundays(gloria.today(), gloria.today());
+  return json_build_object(
+    'parts', coalesce((select json_agg(d.part order by gloria.part_order(d.part))
+                         from gloria.delegations d
+                        where d.member_id = v_id and d.delegate_date = gloria.today()), '[]'::json),
+    'events', coalesce((select json_agg(json_build_object('id', e.id, 'event_date', e.event_date, 'kind', e.kind,
+                                                          'title', e.title, 'cancelled', e.cancelled, 'memo', e.memo)
+                                        order by gloria.kind_order(e.kind) desc, e.id desc)
+                          from gloria.events e
+                         where e.event_date = gloria.today()), '[]'::json));
+end $$;
+
+-- 대리 권한 확인: 오늘 일정 + 오늘 그 파트를 위임받았는지
+create or replace function gloria.proxy_check(p_token uuid, p_event_id bigint, p_part text)
+returns bigint language plpgsql stable security definer
+set search_path = gloria, pg_temp
+as $$
+declare
+  v_id bigint := gloria.auth_member(p_token);
+  v_date date;
+begin
+  if exists (select 1 from gloria.member_pins where member_id = v_id and must_change) then
+    raise exception 'PIN_CHANGE_REQUIRED';
+  end if;
+  select event_date into v_date from gloria.events where id = p_event_id;
+  if v_date is null then
+    raise exception 'NO_EVENT';
+  end if;
+  if v_date <> gloria.today() or not exists (
+      select 1 from gloria.delegations
+       where member_id = v_id and part = p_part and delegate_date = v_date) then
+    raise exception 'NO_DELEGATION';
+  end if;
+  return v_id;
+end $$;
+
+create or replace function public.gloria_proxy_roster(p_token uuid, p_event_id bigint, p_part text)
+returns json language plpgsql stable security definer
+set search_path = gloria, pg_temp
+as $$
+declare
+  ev gloria.events;
+begin
+  perform gloria.proxy_check(p_token, p_event_id, p_part);
+  select * into ev from gloria.events where id = p_event_id;
+  return json_build_object(
+    'event', json_build_object('id', ev.id, 'event_date', ev.event_date, 'kind', ev.kind,
+                               'title', ev.title, 'cancelled', ev.cancelled, 'memo', ev.memo),
+    'editable', not ev.cancelled,
+    'members', coalesce((
+      select json_agg(json_build_object('id', m.id, 'name', m.name, 'part', m.part, 'present', a.present)
+                      order by m.name, m.id)
+        from gloria.members m
+        left join gloria.attendance a on a.event_id = ev.id and a.member_id = m.id
+       where m.part = p_part
+         and m.start_date <= ev.event_date
+         and (m.end_date is null or m.end_date >= ev.event_date)
+    ), '[]'::json));
+end $$;
+
+create or replace function public.gloria_proxy_save(p_token uuid, p_event_id bigint, p_part text, p_items jsonb)
+returns json language plpgsql volatile security definer
+set search_path = gloria, pg_temp
+as $$
+declare
+  v_id bigint := gloria.proxy_check(p_token, p_event_id, p_part);
+begin
+  return gloria.save_attendance_items(p_event_id, p_items, p_part,
+    'proxy:' || (select name from gloria.members where id = v_id));
 end $$;
 
 -- 출석률 통계 (개인별·파트별·월별). 시작일 이전·탈퇴일 이후·취소된 일정·미래 일정은 제외

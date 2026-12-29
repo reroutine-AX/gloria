@@ -621,7 +621,10 @@ begin
   return json_build_object(
     'event', json_build_object('id', ev.id, 'event_date', ev.event_date, 'kind', ev.kind,
                                'title', ev.title, 'cancelled', ev.cancelled, 'memo', ev.memo),
-    'editable', (not ev.cancelled and ev.event_date <= gloria.today()),
+    -- 파트장은 일정 날짜로부터 7일까지만 수정 가능, 관리자는 기한 없음
+    'editable', (not ev.cancelled and ev.event_date <= gloria.today()
+                 and (v_role = 'admin' or ev.event_date >= gloria.today() - 7)),
+    'expired', (v_role <> 'admin' and ev.event_date < gloria.today() - 7),
     'members', coalesce((
       select json_agg(json_build_object('id', m.id, 'name', m.name, 'part', m.part, 'present', a.present)
                       order by gloria.part_order(m.part), m.name, m.id)
@@ -696,6 +699,11 @@ declare
   v_part text := gloria.allowed_part(v_role, null);
   v_by text;
 begin
+  -- 파트장은 일정 날짜로부터 7일까지만 저장 가능(관리자는 기한 없음)
+  if v_role <> 'admin' and exists (
+      select 1 from gloria.events where id = p_event_id and event_date < gloria.today() - 7) then
+    raise exception 'EDIT_EXPIRED';
+  end if;
   -- 기록자: 개인 로그인이면 이름까지 남김(감사 추적)
   select v_role || coalesce(':' || m.name, '') into v_by
     from gloria.sessions s left join gloria.members m on m.id = s.member_id

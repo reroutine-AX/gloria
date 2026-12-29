@@ -46,6 +46,7 @@
     PIN_IN_USE: '사용할 수 없는 PIN입니다. 다른 숫자로 정해 주세요.',
     PIN_CHANGE_REQUIRED: '처음 받은 PIN을 먼저 바꿔 주세요.',
     SAME_PIN: '새 PIN은 지금 PIN과 달라야 합니다.',
+    EDIT_EXPIRED: '일정 날짜로부터 7일이 지나 파트장은 수정할 수 없습니다. 지휘자·총무에게 요청하세요.',
     NO_DELEGATION: '오늘 이 파트의 대리 체크 권한이 없습니다.',
     NO_MEMBER_PIN: '개인 PIN이 없는 대원은 대리인으로 지정할 수 없습니다.',
   };
@@ -570,6 +571,9 @@
     const roster = S.roster;
     const members = roster ? roster.members : [];
     const editable = !!(roster && roster.editable);
+    const expiredNote = roster && roster.expired
+      ? h('div', { class: 'notice warn', style: 'margin:0 0 12px' }, '일정 날짜로부터 7일이 지나 보기만 할 수 있습니다. 수정이 필요하면 지휘자·총무에게 요청하세요.')
+      : null;
 
     let nP = 0, nA = 0, nN = 0;
     for (const m of members) {
@@ -625,7 +629,7 @@
         h('button', { type: 'button', class: 'btn primary', disabled: S.draft.size === 0, onclick: saveAttendance }, '저장'))) : null;
 
     const title = proxy ? `대리 체크 · ${PART_NAME[S.proxyPart]}` : isAdmin ? '출석 체크 · 현황' : `출석 체크 · ${PART_NAME[S.role]}`;
-    view(h('h1', null, title), head, parts, counter, bulk, list,
+    view(h('h1', null, title), head, parts, expiredNote, counter, bulk, list,
       editable ? h('p', { class: 'muted small' }, '버튼을 한 번 더 누르면 미체크로 돌아갑니다. 변경 후 꼭 [저장]을 눌러 주세요.') : null,
       saveBar);
   }

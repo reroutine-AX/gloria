@@ -601,9 +601,19 @@
       queueSave(0);
     };
 
+    // 기본은 결석: 출석한 사람만 누르면 되고, 처음 누르는 순간 같은 파트의 미체크 대원은 결석으로 함께 저장
+    const fillAbsent = (part) => {
+      for (const x of members) if (x.part === part && currentValue(x) == null) setDraft(x, false);
+    };
+    const tap = (m, val) => { fillAbsent(m.part); setDraft(m, val); drawCheck(); queueSave(); };
+    const untouched = members.length > 0 && members.every((x) => currentValue(x) == null);
+
     const bulk = editable && members.length ? h('div', { class: 'btn-row', style: 'margin-bottom:10px' },
       h('button', { type: 'button', class: 'btn small', onclick: () => setAll(true, false) }, '전원 출석'),
-      h('button', { type: 'button', class: 'btn small', onclick: () => setAll(false, true) }, '미체크 → 결석')) : null;
+      h('button', { type: 'button', class: 'btn small', onclick: () => { if (window.confirm('모두 결석으로 바꿀까요?')) setAll(false, false); } }, '전원 결석')) : null;
+    const startHint = editable && untouched
+      ? h('div', { class: 'notice info', style: 'margin:0 0 10px' }, '온 사람만 [출석]을 누르세요. 처음 누르는 순간 나머지는 자동으로 결석 처리됩니다.')
+      : null;
 
     const list = h('div', { class: 'roster' });
     let lastPart = null;
@@ -619,12 +629,12 @@
           h('button', {
             type: 'button', class: 'p' + (v === true ? ' on' : ''), disabled: !editable,
             'aria-pressed': v === true ? 'true' : 'false',
-            onclick: () => { setDraft(m, v === true ? null : true); drawCheck(); queueSave(); },
+            onclick: () => tap(m, v !== true),
           }, '출석'),
           h('button', {
             type: 'button', class: 'a' + (v === false ? ' on' : ''), disabled: !editable,
             'aria-pressed': v === false ? 'true' : 'false',
-            onclick: () => { setDraft(m, v === false ? null : false); drawCheck(); queueSave(); },
+            onclick: () => tap(m, false),
           }, '결석'))));
     }
     if (!members.length) list.append(h('div', { class: 'empty' }, '이 날짜에 활동 중인 대원이 없습니다.'));
@@ -632,8 +642,8 @@
     const saveBar = editable ? saveStatusBar() : null;
 
     const title = proxy ? `대리 체크 · ${PART_NAME[S.proxyPart]}` : isAdmin ? '출석 체크 · 현황' : `출석 체크 · ${PART_NAME[S.role]}`;
-    view(h('h1', null, title), head, parts, expiredNote, counter, bulk, list,
-      editable ? h('p', { class: 'muted small' }, '누르는 즉시 자동으로 저장됩니다. 같은 버튼을 한 번 더 누르면 미체크로 돌아갑니다.') : null,
+    view(h('h1', null, title), head, parts, expiredNote, counter, startHint, bulk, list,
+      editable ? h('p', { class: 'muted small' }, '누르는 즉시 자동으로 저장됩니다. [출석]을 잘못 눌렀으면 한 번 더 누르면 결석으로 바뀝니다.') : null,
       saveBar);
   }
 

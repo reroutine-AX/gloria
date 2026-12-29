@@ -181,7 +181,7 @@
     return msg;
   }
 
-  async function api(fn, args = {}, { silent = false } = {}) {
+  async function api(fn, args = {}, { silent = false, keepalive = false } = {}) {
     const key = CFG.SUPABASE_ANON_KEY;
     const headers = { 'Content-Type': 'application/json', apikey: key };
     if (/^eyJ/.test(key)) headers.Authorization = `Bearer ${key}`; // 기존 JWT 형식 anon 키
@@ -190,7 +190,7 @@
       let res;
       try {
         res = await fetch(`${CFG.SUPABASE_URL.replace(/\/+$/, '')}/rest/v1/rpc/${fn}`, {
-          method: 'POST', headers, body: JSON.stringify(args),
+          method: 'POST', headers, body: JSON.stringify(args), keepalive,
         });
       } catch (_) {
         throw new Error('서버에 연결할 수 없습니다. 인터넷 연결을 확인해 주세요.');
@@ -875,7 +875,8 @@
     let start = 0;
     const m = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/.exec(t);
     if (t && m) start = (+m[1] || 0) * 3600 + (+m[2] || 0) * 60 + (+m[3] || 0);
-    const q = new URLSearchParams({ rel: '0', playsinline: '1', autoplay: '1' });
+    // enablejsapi: 재생 중인지 알려 받아 실제 재생 시간을 잼
+    const q = new URLSearchParams({ rel: '0', playsinline: '1', autoplay: '1', enablejsapi: '1', origin: location.origin });
     if (start) q.set('start', String(start));
     if (list) q.set('list', list);
     if (id && /^[\w-]{6,20}$/.test(id)) return `https://www.youtube-nocookie.com/embed/${id}?${q}`;
@@ -884,10 +885,46 @@
   }
 
   // 앱 안 유튜브 창: 악보 영상을 보면서 연습. 가로로 돌리면 화면 가득
-  function openPlayer(title, url) {
+  function openPlayer(title, url, meta = {}) {
     const src = ytEmbed(url);
     if (!src) { window.open(url, '_blank', 'noopener'); return; }
-    const close = () => { wrap.remove(); document.removeEventListener('keydown', onKey); document.body.classList.remove('no-scroll'); };
+
+    // ---- 연습 기록: 연 횟수 1회 + 열어 둔 시간(화면 켜져 있을 때) + 재생 시간(유튜브가 알려줄 때)
+    const P = { id: null, open: 0, play: 0, state: -1, sent: 0 };
+    const tokenAtOpen = S.token;
+    api('gloria_practice_start', { p_token: tokenAtOpen, p_event_id: meta.eventId || null, p_title: meta.title || title, p_part: meta.part || null }, { silent: true })
+      .then((r) => { P.id = r && r.id; }).catch(() => {});
+    const flush = (keepalive = false) => {
+      if (!P.id || P.open === P.sent) return;
+      P.sent = P.open;
+      api('gloria_practice_update', { p_token: tokenAtOpen, p_id: P.id, p_open: P.open, p_play: P.play }, { silent: true, keepalive }).catch(() => {});
+    };
+    const tick = setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      P.open += 1;
+      if (P.state === 1) P.play += 1;  // 1 = 재생 중
+      if (P.open % 20 === 0) flush();
+    }, 1000);
+    const onMsg = (e) => {
+      if (!/^https:\/\/www\.youtube(-nocookie)?\.com$/.test(e.origin)) return;
+      let d; try { d = typeof e.data === 'string' ? JSON.parse(e.data) : e.data; } catch (_) { return; }
+      if (!d) return;
+      if (d.event === 'onStateChange' && typeof d.info === 'number') P.state = d.info;
+      else if (d.info && typeof d.info.playerState === 'number') P.state = d.info.playerState;
+    };
+    const onHide = () => { if (document.visibilityState === 'hidden') flush(true); };
+    window.addEventListener('message', onMsg);
+    document.addEventListener('visibilitychange', onHide);
+    window.addEventListener('pagehide', onHide);
+
+    const close = () => {
+      clearInterval(tick);
+      flush(true);
+      window.removeEventListener('message', onMsg);
+      document.removeEventListener('visibilitychange', onHide);
+      window.removeEventListener('pagehide', onHide);
+      wrap.remove(); document.removeEventListener('keydown', onKey); document.body.classList.remove('no-scroll');
+    };
     const onKey = (e) => { if (e.key === 'Escape') close(); };
     const wrap = h('div', { class: 'player-backdrop', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
       h('div', { class: 'player-head' },
@@ -897,6 +934,8 @@
         h('iframe', {
           src, title, allow: 'autoplay; encrypted-media; picture-in-picture; fullscreen',
           allowfullscreen: true, referrerpolicy: 'strict-origin-when-cross-origin',
+          // 재생 상태를 알려 달라고 요청
+          onload: (e) => { try { e.target.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }), '*'); } catch (_) { /* 무시 */ } },
         })),
       h('div', { class: 'player-foot' },
         h('span', null, '📱 가로로 돌리면 악보를 크게 볼 수 있습니다'),
@@ -906,12 +945,44 @@
     document.body.append(wrap);
   }
 
-  function ytButton(label, url, primary, title) {
+  function ytButton(label, url, primary, title, meta) {
     if (!/^https:\/\//.test(url || '')) return null;
     return h('button', {
       type: 'button', class: 'btn' + (primary ? ' primary' : '') + ' yt',
-      onclick: () => openPlayer(title ? `${title} · ${label}` : label, url),
+      onclick: () => openPlayer(title ? `${title} · ${label}` : label, url, { title, ...(meta || {}) }),
     }, '▶ ', label);
+  }
+
+  const fmtDur = (sec) => {
+    if (sec > 0 && sec < 60) return '1분 미만';
+    const m = Math.round((sec || 0) / 60);
+    return m >= 60 ? `${Math.floor(m / 60)}시간 ${m % 60}분` : `${m}분`;
+  };
+
+  // 파트장·관리자: 대원별 연습 기록(연 횟수·열어 둔 시간·재생 시간)
+  async function practiceReport(preset = 'month', part = null) {
+    const t = today();
+    const from = preset === 'month' ? `${t.slice(0, 8)}01` : addDays(t, preset === '4w' ? -27 : -6);
+    const isAdmin = S.role === 'admin';
+    const rows = await run(() => api('gloria_practice_stats', { p_token: S.token, p_from: from, p_to: t, p_part: isAdmin ? part : null }));
+    if (!rows) return;
+    rows.sort((a, b) => (b.open_seconds - a.open_seconds) || (b.clicks - a.clicks));
+    let close;
+    const re = (p, pt) => { close(); practiceReport(p, pt); };
+    const noData = rows.filter((r) => !r.clicks).length;
+    close = openSheet('대원 연습 기록', h('div', null,
+      chips([['week', '최근 7일'], ['4w', '최근 4주'], ['month', '이번 달']], preset, (v) => re(v, part)),
+      isAdmin ? partChips(part, (p) => re(preset, p)) : null,
+      h('p', { class: 'muted small', style: 'margin-top:0' },
+        `${from} ~ ${t} · 앱 안에서 음원(악보) 영상을 연 기록입니다. 유튜브 앱으로 옮겨서 본 시간은 잴 수 없습니다.` + (noData ? ` 기록 없는 대원 ${noData}명.` : '')),
+      h('div', { class: 'table-wrap' }, h('table', null,
+        h('thead', null, h('tr', null, h('th', null, '이름'), h('th', null, '파트'), h('th', null, '횟수'),
+          h('th', null, '열어 둔 시간'), h('th', null, '재생 시간'), h('th', null, '마지막'))),
+        h('tbody', null, rows.map((r) => h('tr', null,
+          h('td', null, r.name), h('td', null, PART_NAME[r.part]), h('td', null, r.clicks),
+          h('td', null, r.clicks ? fmtDur(r.open_seconds) : '–'),
+          h('td', null, r.play_seconds ? fmtDur(r.play_seconds) : '–'),
+          h('td', null, r.last_at ? fmtDate(r.last_at.slice(0, 10)) : '–'))))))));
   }
 
   async function renderSongs() {
@@ -922,6 +993,10 @@
     if (S.tab !== 'songs') return;
     if (!d) return view(h('h1', null, '연습곡'), h('div', { class: 'empty' }, '불러오지 못했습니다.'));
     const myPart = d.my_part;
+    const mp = S.isMember
+      ? await api('gloria_my_practice', { p_token: S.token, p_from: `${t.slice(0, 8)}01`, p_to: t }, { silent: true }).catch(() => null)
+      : null;
+    if (S.tab !== 'songs') return;
     let evs = d.events.filter((e) => !e.cancelled);
     if (!isAdmin) evs = evs.filter((e) => e.songs.length);
     if (S.songPast) evs = evs.slice().reverse();
@@ -937,20 +1012,24 @@
           h('div', { class: 'song-title' }, songTitle(x)),
           x.note ? h('div', { class: 'song-note' }, x.note) : null,
           h('div', { class: 'song-links' },
-            x.url_all ? ytButton('악보·음원 보기', x.url_all, true, songTitle(x)) : null,
-            mine ? ytButton(`내 파트(${PART_NAME[myPart]})`, mine, !x.url_all, songTitle(x)) : null,
+            x.url_all ? ytButton('악보·음원 보기', x.url_all, true, songTitle(x), { eventId: e.id, part: 'all' }) : null,
+            mine ? ytButton(`내 파트(${PART_NAME[myPart]})`, mine, !x.url_all, songTitle(x), { eventId: e.id, part: myPart }) : null,
             // 대원은 내 파트만, 관리자는 모든 파트 음원 버튼
-            isAdmin ? partUrls.filter(([k]) => k !== myPart).map(([k, u]) => ytButton(PART_NAME[k], u, false, songTitle(x))) : null));
+            isAdmin ? partUrls.filter(([k]) => k !== myPart).map(([k, u]) => ytButton(PART_NAME[k], u, false, songTitle(x), { eventId: e.id, part: k })) : null));
       }) : h('div', { class: 'muted small' }, '아직 연습곡이 없습니다.')));
 
     view(h('h1', null, '연습곡'),
       h('div', { class: 'card' },
         chips([['up', '다가오는 일정'], ['past', '지난 일정']], S.songPast ? 'past' : 'up', (v) => { S.songPast = v === 'past'; renderSongs(); }),
-        isAdmin ? h('div', { class: 'btn-row' },
+        isAdmin ? h('div', { class: 'btn-row', style: 'margin-bottom:8px' },
           h('button', { type: 'button', class: 'btn', onclick: songbookManager }, '📚 찬양곡집 관리'),
-          h('button', { type: 'button', class: 'btn', onclick: noteManager }, '🏷 비고 항목 관리')) : null),
+          h('button', { type: 'button', class: 'btn', onclick: noteManager }, '🏷 비고 항목 관리')) : null,
+        isStaff() ? h('button', { type: 'button', class: 'btn block', onclick: () => practiceReport() }, '📈 대원 연습 기록') : null,
+        mp ? h('div', { class: 'my-practice' },
+          h('span', null, '이번 달 내 연습'), h('b', null, `${mp.clicks}회`), h('b', null, fmtDur(mp.open_seconds))) : null),
       cards.length ? cards : h('div', { class: 'card empty' }, S.songPast ? '지난 연습곡이 없습니다.' : '다가오는 일정에 등록된 연습곡이 없습니다.'),
-      !isAdmin ? h('p', { class: 'muted small' }, '▶ 버튼을 누르면 앱 안에 유튜브 화면이 떠서 악보를 보며 연습할 수 있습니다. 연습곡은 지휘자·총무가 등록합니다.') : null);
+      !isAdmin ? h('p', { class: 'muted small' }, '▶ 버튼을 누르면 앱 안에 유튜브 화면이 떠서 악보를 보며 연습할 수 있습니다. 연습곡은 지휘자·총무가 등록합니다.') : null,
+      S.isMember ? h('p', { class: 'muted small' }, '앱 안에서 영상을 연 횟수와 시간은 연습 기록으로 저장되어 지휘자·총무·파트장이 볼 수 있습니다.') : null);
   }
 
   // 일정의 연습곡 편집: 곡마다 [찬송가 | 사용 중인 곡집] 선택, 찬송가면 장수 + 비고 버튼(기타 = 직접 입력)

@@ -163,6 +163,21 @@ create table if not exists gloria.event_songs (
 );
 create index if not exists event_songs_event_idx on gloria.event_songs (event_id, sort);
 
+-- 연습 기록: 대원이 앱 안에서 음원(악보) 영상을 연 횟수와 시간
+--  open_seconds = 창을 열어 둔 시간(화면이 켜져 있을 때만), play_seconds = 실제 재생 시간(유튜브가 알려줄 때)
+create table if not exists gloria.practice_logs (
+  id           bigint generated always as identity primary key,
+  member_id    bigint not null references gloria.members (id) on delete cascade,
+  event_id     bigint references gloria.events (id) on delete set null,
+  title        text check (length(title) <= 80),
+  part         text,
+  started_at   timestamptz not null default now(),
+  updated_at   timestamptz not null default now(),
+  open_seconds int not null default 0 check (open_seconds between 0 and 21600),
+  play_seconds int not null default 0 check (play_seconds between 0 and 21600)
+);
+create index if not exists practice_logs_member_idx on gloria.practice_logs (member_id, started_at);
+
 -- 하루 단위 대리 출석 위임: 그날(delegate_date)에만 해당 파트 출석을 체크할 수 있음
 create table if not exists gloria.delegations (
   id            bigint generated always as identity primary key,
@@ -1134,6 +1149,89 @@ begin
              order by e.event_date, gloria.kind_order(e.kind), e.id)
         from gloria.events e
        where e.event_date between p_from and p_to), '[]'::json));
+end $$;
+
+-- ===== 연습 기록 =====
+
+-- 영상 창을 열 때: 개인 로그인(대원)만 기록, 역할 PIN 로그인이면 null
+create or replace function public.gloria_practice_start(p_token uuid, p_event_id bigint, p_title text, p_part text)
+returns json language plpgsql volatile security definer
+set search_path = gloria, pg_temp
+as $$
+declare
+  v_mid bigint;
+  v_id bigint;
+begin
+  perform gloria.auth(p_token);
+  select member_id into v_mid from gloria.sessions where token = p_token;
+  if v_mid is null then
+    return json_build_object('id', null);
+  end if;
+  insert into gloria.practice_logs (member_id, event_id, title, part)
+  values (v_mid, (select id from gloria.events where id = p_event_id), left(p_title, 80),
+          case when p_part in ('soprano', 'alto', 'tenor', 'bass') then p_part else 'all' end)
+  returning id into v_id;
+  return json_build_object('id', v_id);
+end $$;
+
+-- 열어 둔 시간·재생 시간 갱신(본인 기록만, 값은 늘어나기만 함, 최대 6시간)
+create or replace function public.gloria_practice_update(p_token uuid, p_id bigint, p_open int, p_play int)
+returns void language plpgsql volatile security definer
+set search_path = gloria, pg_temp
+as $$
+declare v_mid bigint;
+begin
+  perform gloria.auth(p_token);
+  select member_id into v_mid from gloria.sessions where token = p_token;
+  update gloria.practice_logs
+     set open_seconds = greatest(open_seconds, least(coalesce(p_open, 0), 21600)),
+         play_seconds = greatest(play_seconds, least(coalesce(p_play, 0), coalesce(p_open, 0), 21600)),
+         updated_at = now()
+   where id = p_id and member_id = v_mid and started_at > now() - interval '12 hours';
+end $$;
+
+-- 대원별 연습 기록 (관리자: 전체·파트 선택 / 파트장: 자기 파트)
+create or replace function public.gloria_practice_stats(p_token uuid, p_from date, p_to date, p_part text)
+returns json language plpgsql stable security definer
+set search_path = gloria, pg_temp
+as $$
+declare
+  v_role text := gloria.auth(p_token);
+  v_part text := gloria.allowed_part(v_role, p_part);
+begin
+  if p_from is null or p_to is null or p_to < p_from or p_to - p_from > 400 then
+    raise exception 'BAD_RANGE';
+  end if;
+  return coalesce((
+    select json_agg(row_to_json(t) order by gloria.part_order(t.part), t.name)
+      from (
+        select m.id, m.name, m.part,
+               count(l.id) as clicks,
+               coalesce(sum(l.open_seconds), 0) as open_seconds,
+               coalesce(sum(l.play_seconds), 0) as play_seconds,
+               max(l.started_at) as last_at
+          from gloria.members m
+          left join gloria.practice_logs l
+            on l.member_id = m.id
+           and (l.started_at at time zone 'Asia/Seoul')::date between p_from and p_to
+         where (m.end_date is null or m.end_date >= p_from) and m.start_date <= p_to
+           and (v_part is null or m.part = v_part)
+         group by m.id, m.name, m.part
+      ) t), '[]'::json);
+end $$;
+
+-- 본인 연습 기록 합계
+create or replace function public.gloria_my_practice(p_token uuid, p_from date, p_to date)
+returns json language plpgsql stable security definer
+set search_path = gloria, pg_temp
+as $$
+declare v_id bigint := gloria.auth_member(p_token);
+begin
+  return (select json_build_object('clicks', count(*), 'open_seconds', coalesce(sum(open_seconds), 0),
+                                   'play_seconds', coalesce(sum(play_seconds), 0))
+            from gloria.practice_logs
+           where member_id = v_id
+             and (started_at at time zone 'Asia/Seoul')::date between p_from and p_to);
 end $$;
 
 -- ===== 관리자 전용: 대원 관리 =====

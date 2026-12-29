@@ -139,6 +139,8 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--primary); o
 .song-links:empty { display: none; }
 .btn.yt { min-height: 50px; font-size: 17px; }
 body.no-scroll { overflow: hidden; }
+.my-practice { display: flex; align-items: baseline; justify-content: center; gap: 12px; margin-top: 10px; padding: 10px; border-radius: 10px; background: var(--primary-soft); color: var(--primary); font-size: 15px; }
+.my-practice b { font-size: 20px; }
 .player-backdrop {
   position: fixed; inset: 0; z-index: 100; background: #000; color: #fff;
   display: flex; flex-direction: column;

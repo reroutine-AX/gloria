@@ -959,30 +959,58 @@
     return m >= 60 ? `${Math.floor(m / 60)}시간 ${m % 60}분` : `${m}분`;
   };
 
-  // 파트장·관리자: 대원별 연습 기록(연 횟수·열어 둔 시간·재생 시간)
+  // 파트장·관리자: 연습 통계(익명). 개인 이름·개인별 수치는 서버에서부터 오지 않음
   async function practiceReport(preset = 'month', part = null) {
     const t = today();
     const from = preset === 'month' ? `${t.slice(0, 8)}01` : addDays(t, preset === '4w' ? -27 : -6);
     const isAdmin = S.role === 'admin';
-    const rows = await run(() => api('gloria_practice_stats', { p_token: S.token, p_from: from, p_to: t, p_part: isAdmin ? part : null }));
-    if (!rows) return;
-    rows.sort((a, b) => (b.open_seconds - a.open_seconds) || (b.clicks - a.clicks));
+    const d = await run(() => api('gloria_practice_stats', { p_token: S.token, p_from: from, p_to: t, p_part: isAdmin ? part : null }));
+    if (!d) return;
     let close;
     const re = (p, pt) => { close(); practiceReport(p, pt); };
-    const noData = rows.filter((r) => !r.clicks).length;
-    close = openSheet('대원 연습 기록', h('div', null,
+    const pct = (a, b) => (b ? `${Math.round((a / b) * 100)}%` : '–');
+    const avg = (sec, n) => (n ? fmtDur(Math.round(sec / n)) : '–');
+    const T = d.total;
+    const hiddenNote = h('div', { class: 'notice warn', style: 'margin:0 0 10px' },
+      `인원이 ${d.min_group}명 미만이면 개인이 드러날 수 있어 수치를 숨깁니다.`);
+
+    const summary = T.hidden ? hiddenNote : h('div', { class: 'stat-grid' },
+      h('div', null, h('span', null, '연습 참여'), h('b', null, pct(T.practiced, T.members)), h('small', null, `${T.members}명 중 ${T.practiced}명`)),
+      h('div', null, h('span', null, '1인 평균 시간'), h('b', null, avg(T.open_seconds, T.members)), h('small', null, '전체 인원 기준')),
+      h('div', null, h('span', null, '총 연습 횟수'), h('b', null, `${T.clicks}회`), h('small', null, `총 ${fmtDur(T.open_seconds)}`)));
+
+    const B = d.buckets;
+    const bucketRows = B ? [['연습 안 함', B.none], ['30분 미만', B.lt30], ['30분~1시간', B.lt60], ['1시간 이상', B.ge60]] : [];
+    const bmax = Math.max(1, ...bucketRows.map((x) => x[1]));
+    const dist = B ? h('div', { class: 'card' },
+      h('h2', null, '연습 시간 분포 (인원)'),
+      bucketRows.map(([label, n]) => h('div', { class: 'bar-row' },
+        h('span', { class: 'bar-label' }, label),
+        h('span', { class: 'bar' }, h('i', { style: `width:${Math.round((n / bmax) * 100)}%` })),
+        h('b', null, `${n}명`)))) : null;
+
+    const partTable = d.parts.length > 1 || isAdmin ? h('div', { class: 'card' },
+      h('h2', null, '파트별'),
+      h('div', { class: 'table-wrap' }, h('table', null,
+        h('thead', null, h('tr', null, h('th', null, '파트'), h('th', null, '인원'), h('th', null, '참여율'), h('th', null, '1인 평균'), h('th', null, '횟수'))),
+        h('tbody', null, d.parts.map((x) => h('tr', null,
+          h('td', null, PART_NAME[x.part]), h('td', null, x.members),
+          x.hidden ? h('td', { colspan: '3', class: 'muted' }, `${d.min_group}명 미만 · 숨김`)
+            : [h('td', null, pct(x.practiced, x.members)), h('td', null, avg(x.open_seconds, x.members)), h('td', null, x.clicks)])))))) : null;
+
+    const songTable = d.songs.length ? h('div', { class: 'card' },
+      h('h2', null, '많이 연습한 곡'),
+      h('div', { class: 'table-wrap' }, h('table', null,
+        h('thead', null, h('tr', null, h('th', null, '곡'), h('th', null, '연습한 인원'), h('th', null, '횟수'), h('th', null, '총 시간'))),
+        h('tbody', null, d.songs.map((x) => h('tr', null,
+          h('td', null, x.title), h('td', null, `${x.people}명`), h('td', null, x.clicks), h('td', null, fmtDur(x.open_seconds)))))))) : null;
+
+    close = openSheet('연습 통계 (익명)', h('div', null,
       chips([['week', '최근 7일'], ['4w', '최근 4주'], ['month', '이번 달']], preset, (v) => re(v, part)),
       isAdmin ? partChips(part, (p) => re(preset, p)) : null,
       h('p', { class: 'muted small', style: 'margin-top:0' },
-        `${from} ~ ${t} · 앱 안에서 음원(악보) 영상을 연 기록입니다. 유튜브 앱으로 옮겨서 본 시간은 잴 수 없습니다.` + (noData ? ` 기록 없는 대원 ${noData}명.` : '')),
-      h('div', { class: 'table-wrap' }, h('table', null,
-        h('thead', null, h('tr', null, h('th', null, '이름'), h('th', null, '파트'), h('th', null, '횟수'),
-          h('th', null, '열어 둔 시간'), h('th', null, '재생 시간'), h('th', null, '마지막'))),
-        h('tbody', null, rows.map((r) => h('tr', null,
-          h('td', null, r.name), h('td', null, PART_NAME[r.part]), h('td', null, r.clicks),
-          h('td', null, r.clicks ? fmtDur(r.open_seconds) : '–'),
-          h('td', null, r.play_seconds ? fmtDur(r.play_seconds) : '–'),
-          h('td', null, r.last_at ? fmtDate(r.last_at.slice(0, 10)) : '–'))))))));
+        `${from} ~ ${t} · 개인별 기록은 관리자도 볼 수 없고, 합계·평균으로만 보여 줍니다. 앱 안에서 영상을 연 기록이며 유튜브 앱으로 옮겨서 본 시간은 잴 수 없습니다.`),
+      summary, dist, partTable, songTable));
   }
 
   async function renderSongs() {
@@ -1024,12 +1052,12 @@
         isAdmin ? h('div', { class: 'btn-row', style: 'margin-bottom:8px' },
           h('button', { type: 'button', class: 'btn', onclick: songbookManager }, '📚 찬양곡집 관리'),
           h('button', { type: 'button', class: 'btn', onclick: noteManager }, '🏷 비고 항목 관리')) : null,
-        isStaff() ? h('button', { type: 'button', class: 'btn block', onclick: () => practiceReport() }, '📈 대원 연습 기록') : null,
+        isStaff() ? h('button', { type: 'button', class: 'btn block', onclick: () => practiceReport() }, '📈 연습 통계 (익명)') : null,
         mp ? h('div', { class: 'my-practice' },
           h('span', null, '이번 달 내 연습'), h('b', null, `${mp.clicks}회`), h('b', null, fmtDur(mp.open_seconds))) : null),
       cards.length ? cards : h('div', { class: 'card empty' }, S.songPast ? '지난 연습곡이 없습니다.' : '다가오는 일정에 등록된 연습곡이 없습니다.'),
       !isAdmin ? h('p', { class: 'muted small' }, '▶ 버튼을 누르면 앱 안에 유튜브 화면이 떠서 악보를 보며 연습할 수 있습니다. 연습곡은 지휘자·총무가 등록합니다.') : null,
-      S.isMember ? h('p', { class: 'muted small' }, '앱 안에서 영상을 연 횟수와 시간은 연습 기록으로 저장되어 지휘자·총무·파트장이 볼 수 있습니다.') : null);
+      S.isMember ? h('p', { class: 'muted small' }, '앱 안에서 영상을 연 횟수와 시간이 저장됩니다. 개인별 기록은 본인만 볼 수 있고, 지휘자·총무·파트장에게는 이름 없는 파트·전체 통계로만 보입니다.') : null);
   }
 
   // 일정의 연습곡 편집: 곡마다 [찬송가 | 사용 중인 곡집] 선택, 찬송가면 장수 + 비고 버튼(기타 = 직접 입력)

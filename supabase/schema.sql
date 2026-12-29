@@ -1190,7 +1190,8 @@ begin
    where id = p_id and member_id = v_mid and started_at > now() - interval '12 hours';
 end $$;
 
--- 대원별 연습 기록 (관리자: 전체·파트 선택 / 파트장: 자기 파트)
+-- 연습 통계 (익명): 개인 이름·개인별 수치는 절대 내보내지 않고 파트·전체·곡별 합계만
+--  관리자: 전체·파트 선택 / 파트장: 자기 파트. 인원이 3명 미만인 묶음은 개인이 드러날 수 있어 수치를 숨김
 create or replace function public.gloria_practice_stats(p_token uuid, p_from date, p_to date, p_part text)
 returns json language plpgsql stable security definer
 set search_path = gloria, pg_temp
@@ -1198,26 +1199,56 @@ as $$
 declare
   v_role text := gloria.auth(p_token);
   v_part text := gloria.allowed_part(v_role, p_part);
+  k constant int := 3;
 begin
   if p_from is null or p_to is null or p_to < p_from or p_to - p_from > 400 then
     raise exception 'BAD_RANGE';
   end if;
-  return coalesce((
-    select json_agg(row_to_json(t) order by gloria.part_order(t.part), t.name)
-      from (
-        select m.id, m.name, m.part,
-               count(l.id) as clicks,
-               coalesce(sum(l.open_seconds), 0) as open_seconds,
-               coalesce(sum(l.play_seconds), 0) as play_seconds,
-               max(l.started_at) as last_at
-          from gloria.members m
-          left join gloria.practice_logs l
-            on l.member_id = m.id
-           and (l.started_at at time zone 'Asia/Seoul')::date between p_from and p_to
-         where (m.end_date is null or m.end_date >= p_from) and m.start_date <= p_to
-           and (v_part is null or m.part = v_part)
-         group by m.id, m.name, m.part
-      ) t), '[]'::json);
+  return (
+    with mem as (
+      select m.id, m.part from gloria.members m
+       where (m.end_date is null or m.end_date >= p_from) and m.start_date <= p_to
+         and (v_part is null or m.part = v_part)
+    ), logs as (
+      select l.* from gloria.practice_logs l join mem on mem.id = l.member_id
+       where (l.started_at at time zone 'Asia/Seoul')::date between p_from and p_to
+    ), per as (   -- 개인별 합계(내부 계산용, 밖으로 내보내지 않음)
+      select mem.id, mem.part, count(l.id) as clicks,
+             coalesce(sum(l.open_seconds), 0) as open_s, coalesce(sum(l.play_seconds), 0) as play_s
+        from mem left join logs l on l.member_id = mem.id
+       group by mem.id, mem.part
+    ), grp as (
+      select part, count(*) as members, count(*) filter (where clicks > 0) as practiced,
+             sum(clicks) as clicks, sum(open_s) as open_s, sum(play_s) as play_s
+        from per group by part
+    )
+    select json_build_object(
+      'min_group', k,
+      'total', (select json_build_object(
+                  'members', count(*), 'hidden', count(*) < k,
+                  'practiced', case when count(*) >= k then count(*) filter (where clicks > 0) end,
+                  'clicks', case when count(*) >= k then sum(clicks) end,
+                  'open_seconds', case when count(*) >= k then sum(open_s) end,
+                  'play_seconds', case when count(*) >= k then sum(play_s) end) from per),
+      'parts', coalesce((select json_agg(json_build_object(
+                  'part', part, 'members', members, 'hidden', members < k,
+                  'practiced', case when members >= k then practiced end,
+                  'clicks', case when members >= k then clicks end,
+                  'open_seconds', case when members >= k then open_s end,
+                  'play_seconds', case when members >= k then play_s end)
+                order by gloria.part_order(part)) from grp), '[]'::json),
+      -- 연습 시간 분포: 몇 명이 어느 구간인지(이름 없음)
+      'buckets', (select case when count(*) < k then null else json_build_object(
+                    'none', count(*) filter (where open_s = 0),
+                    'lt30', count(*) filter (where open_s > 0 and open_s < 1800),
+                    'lt60', count(*) filter (where open_s >= 1800 and open_s < 3600),
+                    'ge60', count(*) filter (where open_s >= 3600)) end from per),
+      -- 곡별 합계: 많이 연습한 곡 (연습한 사람이 3명 이상인 곡만)
+      'songs', coalesce((select json_agg(row_to_json(t) order by t.open_seconds desc)
+                  from (select title, count(*) as clicks, count(distinct member_id) as people,
+                               sum(open_seconds) as open_seconds
+                          from logs group by title having count(distinct member_id) >= k
+                         order by sum(open_seconds) desc limit 10) t), '[]'::json)));
 end $$;
 
 -- 본인 연습 기록 합계

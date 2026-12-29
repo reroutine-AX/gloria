@@ -191,6 +191,12 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--primary); o
 .savebar-inner { max-width: 720px; margin: 0 auto; display: flex; gap: 8px; align-items: center; }
 .savebar-inner .btn { flex: 1; }
 .savebar .hint { font-size: 13px; color: var(--muted); flex: none; }
+.savebar { padding-top: 8px; padding-bottom: 8px; }
+.savebar.failed { background: var(--bad-soft); border-top-color: var(--bad); }
+.save-msg { flex: 1; font-size: 16px; font-weight: 700; text-align: center; padding: 6px 0; }
+.save-msg.ok { color: var(--ok); }
+.save-msg.bad { color: var(--bad); text-align: left; font-size: 15px; }
+.save-msg.muted { color: var(--muted); font-weight: 400; font-size: 14px; }
 
 /* ---------- 표 / 통계 ---------- */
 .table-wrap { overflow-x: auto; margin: 0 -14px; padding: 0 14px; }

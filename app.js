@@ -257,8 +257,13 @@
 
   function confirmLeave() {
     if (S.draft.size === 0) return true;
-    if (window.confirm('저장하지 않은 출석 변경 내용이 있습니다. 저장하지 않고 이동할까요?')) {
+    if (AS.state === 'saving') {
+      toast('저장 중입니다. 잠시 후 다시 눌러 주세요.');
+      return false;
+    }
+    if (window.confirm('아직 저장되지 않은 출석 체크가 있습니다(인터넷 연결 확인).\n이동하면 이 체크는 사라집니다. 이동할까요?')) {
       S.draft.clear();
+      autoReset();
       return true;
     }
     return false;
@@ -435,6 +440,7 @@
     }
     S.token = null; S.role = null; S.name = null; S.mustChange = false; S.isMember = false;
     S.proxyParts = []; S.proxyEvents = []; S.proxyPart = null; S.draft.clear(); S.roster = null;
+    autoReset();
     store(null);
     renderShell();
     render();
@@ -592,6 +598,7 @@
         setDraft(m, val);
       }
       drawCheck();
+      queueSave(0);
     };
 
     const bulk = editable && members.length ? h('div', { class: 'btn-row', style: 'margin-bottom:10px' },
@@ -612,25 +619,21 @@
           h('button', {
             type: 'button', class: 'p' + (v === true ? ' on' : ''), disabled: !editable,
             'aria-pressed': v === true ? 'true' : 'false',
-            onclick: () => { setDraft(m, v === true ? null : true); drawCheck(); },
+            onclick: () => { setDraft(m, v === true ? null : true); drawCheck(); queueSave(); },
           }, '출석'),
           h('button', {
             type: 'button', class: 'a' + (v === false ? ' on' : ''), disabled: !editable,
             'aria-pressed': v === false ? 'true' : 'false',
-            onclick: () => { setDraft(m, v === false ? null : false); drawCheck(); },
+            onclick: () => { setDraft(m, v === false ? null : false); drawCheck(); queueSave(); },
           }, '결석'))));
     }
     if (!members.length) list.append(h('div', { class: 'empty' }, '이 날짜에 활동 중인 대원이 없습니다.'));
 
-    const saveBar = editable ? h('div', { class: 'savebar' },
-      h('div', { class: 'savebar-inner' },
-        h('span', { class: 'hint' }, S.draft.size ? `변경 ${S.draft.size}명` : '변경 없음'),
-        S.draft.size ? h('button', { type: 'button', class: 'btn', onclick: () => { S.draft.clear(); drawCheck(); } }, '되돌리기') : null,
-        h('button', { type: 'button', class: 'btn primary', disabled: S.draft.size === 0, onclick: saveAttendance }, '저장'))) : null;
+    const saveBar = editable ? saveStatusBar() : null;
 
     const title = proxy ? `대리 체크 · ${PART_NAME[S.proxyPart]}` : isAdmin ? '출석 체크 · 현황' : `출석 체크 · ${PART_NAME[S.role]}`;
     view(h('h1', null, title), head, parts, expiredNote, counter, bulk, list,
-      editable ? h('p', { class: 'muted small' }, '버튼을 한 번 더 누르면 미체크로 돌아갑니다. 변경 후 꼭 [저장]을 눌러 주세요.') : null,
+      editable ? h('p', { class: 'muted small' }, '누르는 즉시 자동으로 저장됩니다. 같은 버튼을 한 번 더 누르면 미체크로 돌아갑니다.') : null,
       saveBar);
   }
 
@@ -722,18 +725,107 @@
         : h('div', { class: 'empty' }, '예정된 지정이 없습니다.')));
   }
 
-  async function saveAttendance() {
-    if (!S.draft.size) return;
-    const items = [...S.draft.entries()].map(([member_id, present]) => ({ member_id, present }));
-    const r = await run(() => (isProxy()
-      ? api('gloria_proxy_save', { p_token: S.token, p_event_id: S.eventId, p_part: S.proxyPart, p_items: items })
-      : api('gloria_save_attendance', { p_token: S.token, p_event_id: S.eventId, p_items: items })));
-    if (!r) return;
-    S.draft.clear();
-    toast(`저장했습니다 (${r.saved}명)`);
-    await run(async () => { await loadEvents(); await loadRoster(); });
-    drawCheck();
+  // ---------- 자동 저장 ----------
+  // 누르면 잠깐(0.4초) 모았다가 저장. 성공하면 "저장됨"이 잠깐 보였다 사라지고,
+  // 인터넷 문제로 실패하면 "아직 저장 안 됨"이 계속 보이면서 자동으로 다시 시도함.
+  const AS = { state: 'idle', timer: null, retry: null, delay: 3000, again: false, error: '' };
+
+  function autoReset() {
+    clearTimeout(AS.timer); clearTimeout(AS.retry);
+    AS.state = 'idle'; AS.delay = 3000; AS.again = false; AS.error = '';
   }
+
+  function setSaveState(st) {
+    AS.state = st;
+    const el = document.getElementById('saveStatus');
+    if (el) el.replaceWith(saveStatusBar());
+  }
+
+  function saveStatusBar() {
+    const n = S.draft.size;
+    let body;
+    if (AS.state === 'failed') {
+      body = [
+        h('span', { class: 'save-msg bad' }, `⚠ 아직 저장 안 됨 (${n}명) · 다시 시도 중…`),
+        h('button', { type: 'button', class: 'btn small', style: 'flex:none', onclick: () => { clearTimeout(AS.retry); flushSave(); } }, '지금 다시 저장'),
+      ];
+    } else if (AS.state === 'saving' || n) {
+      body = [h('span', { class: 'save-msg' }, '저장 중…')];
+    } else if (AS.state === 'saved') {
+      body = [h('span', { class: 'save-msg ok' }, '✓ 저장됨')];
+    } else {
+      body = [h('span', { class: 'save-msg muted' }, '누르면 자동 저장됩니다')];
+    }
+    return h('div', { class: 'savebar' + (AS.state === 'failed' ? ' failed' : ''), id: 'saveStatus', role: 'status', 'aria-live': 'polite' },
+      h('div', { class: 'savebar-inner' }, body));
+  }
+
+  function queueSave(wait = 400) {
+    clearTimeout(AS.timer);
+    if (AS.state !== 'failed') setSaveState('saving');
+    AS.timer = setTimeout(flushSave, wait);
+  }
+
+  async function flushSave() {
+    clearTimeout(AS.timer);
+    if (AS.busy) { AS.again = true; return; }
+    if (!S.draft.size) { if (AS.state !== 'saved') setSaveState('idle'); return; }
+    AS.busy = true;
+    const proxy = isProxy();
+    const eventId = S.eventId;
+    const part = S.proxyPart;
+    const items = [...S.draft.entries()].map(([member_id, present]) => ({ member_id, present }));
+    if (AS.state !== 'failed') setSaveState('saving');
+    try {
+      await (proxy
+        ? api('gloria_proxy_save', { p_token: S.token, p_event_id: eventId, p_part: part, p_items: items }, { silent: true })
+        : api('gloria_save_attendance', { p_token: S.token, p_event_id: eventId, p_items: items }, { silent: true }));
+      // 저장된 값 반영 (저장 중에 또 바뀐 항목은 남겨 둠)
+      for (const it of items) {
+        if (S.draft.has(it.member_id) && S.draft.get(it.member_id) === it.present) S.draft.delete(it.member_id);
+        if (S.roster && S.roster.event && S.roster.event.id === eventId) {
+          const m = S.roster.members.find((x) => x.id === it.member_id);
+          if (m) m.present = it.present;
+        }
+      }
+      AS.delay = 3000;
+      AS.state = S.draft.size ? 'saving' : 'saved';
+      if ((S.tab === 'check' || S.tab === 'proxy') && S.eventId === eventId) drawCheck(); else setSaveState(AS.state);
+      if (!S.draft.size) {
+        clearTimeout(AS.retry);
+        AS.retry = setTimeout(() => { if (AS.state === 'saved') setSaveState('idle'); }, 2000);
+      }
+      // 관리자 화면의 파트별 현황 숫자 갱신(조용히)
+      if (!proxy && S.role === 'admin') {
+        api('gloria_events', { p_token: S.token, p_from: addDays(today(), -63), p_to: addDays(today(), 14) }, { silent: true })
+          .then((list) => {
+            if (!list || (S.tab !== 'check')) return;
+            S.events = list.slice().reverse();
+            if (!S.draft.size) drawCheck();
+          }).catch(() => {});
+      }
+    } catch (e) {
+      if (e && e.code) {
+        // 서버가 거절한 경우(권한·기한 등): 다시 시도해도 안 되므로 원래대로 되돌림
+        if (e.code !== 'AUTH_REQUIRED') toast(e.message, true);
+        S.draft.clear();
+        autoReset();
+        if (S.token) { await run(loadRoster); if (S.tab === 'check' || S.tab === 'proxy') drawCheck(); }
+      } else {
+        // 인터넷 문제: 계속 표시하면서 점점 간격을 늘려 다시 시도
+        setSaveState('failed');
+        clearTimeout(AS.retry);
+        AS.retry = setTimeout(flushSave, AS.delay);
+        AS.delay = Math.min(AS.delay * 2, 30000);
+      }
+    } finally {
+      AS.busy = false;
+      if (AS.again) { AS.again = false; if (S.draft.size) queueSave(0); }
+    }
+  }
+
+  // 인터넷이 다시 연결되면 바로 저장 시도
+  window.addEventListener('online', () => { if (S.draft.size) flushSave(); });
 
   // ------------------------------------------------------------------
   // 통계

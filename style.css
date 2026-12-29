@@ -98,7 +98,7 @@ h3 { font-size: 15px; margin: 16px 0 8px; color: var(--muted); font-weight: 600;
 /* ---------- 폼 ---------- */
 label.field { display: block; margin-bottom: 12px; }
 label.field > span { display: block; font-size: 14px; color: var(--muted); margin-bottom: 4px; }
-input[type=text], input[type=password], input[type=date], input[type=tel], select, textarea {
+input[type=text], input[type=password], input[type=date], input[type=tel], input[type=url], select, textarea {
   width: 100%; min-height: 46px; padding: 10px 12px;
   border: 1px solid var(--line); border-radius: 10px; background: var(--card);
 }
@@ -129,6 +129,22 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--primary); o
 }
 .chip.on { background: var(--primary); border-color: var(--primary); color: #fff; }
 @media (prefers-color-scheme: dark) { .chip.on { color: #11131b; } }
+
+/* ---------- 연습곡 ---------- */
+.song { padding: 12px 0; border-top: 1px solid var(--line); }
+.song:first-of-type { border-top: 0; padding-top: 4px; }
+.song-title { font-size: 22px; font-weight: 800; }
+.song-note { margin-top: 2px; font-size: 16px; color: var(--muted); font-weight: 600; }
+.song-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.song-links:empty { display: none; }
+a.btn.yt { text-decoration: none; color: inherit; min-height: 48px; font-size: 16px; }
+a.btn.yt.primary { color: #fff; }
+@media (prefers-color-scheme: dark) { a.btn.yt.primary { color: #11131b; } }
+.song-edit .field { margin-bottom: 10px; }
+.hymn-box { padding: 10px; margin-bottom: 10px; border-radius: 10px; background: var(--primary-soft); }
+.note-preview { min-height: 44px; padding: 10px 12px; border-radius: 10px; background: var(--card); border: 1px solid var(--line); font-weight: 700; font-size: 16px; }
+.note-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.note-chips .chip { color: var(--text); }
 
 /* ---------- 로그인 ---------- */
 .login { max-width: 420px; margin: 6vh auto 0; }

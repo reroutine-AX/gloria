@@ -47,6 +47,9 @@
     PIN_CHANGE_REQUIRED: '처음 받은 PIN을 먼저 바꿔 주세요.',
     SAME_PIN: '새 PIN은 지금 PIN과 달라야 합니다.',
     EDIT_EXPIRED: '일정 날짜로부터 7일이 지나 파트장은 수정할 수 없습니다. 지휘자·총무에게 요청하세요.',
+    BAD_URL: '유튜브 주소(https://www.youtube.com/… 또는 https://youtu.be/…)만 넣을 수 있습니다.',
+    BAD_SONG: '곡집을 고르거나 찬송가 장수를 입력해 주세요.',
+    DUPLICATE_NAME: '이미 있는 이름입니다.',
     NO_DELEGATION: '오늘 이 파트의 대리 체크 권한이 없습니다.',
     NO_MEMBER_PIN: '개인 PIN이 없는 대원은 대리인으로 지정할 수 없습니다.',
   };
@@ -90,6 +93,8 @@
     memberQuery: '',
     // 일정
     month: null,
+    // 연습곡
+    songPast: false,
   };
 
   // ------------------------------------------------------------------
@@ -277,6 +282,7 @@
     check: { label: '출석', ico: '✓', render: renderCheck, roles: STAFF },
     stats: { label: '통계', ico: '📊', render: renderStats, roles: STAFF },
     proxy: { label: '대리 체크', ico: '🤝', render: renderCheck, proxy: true },
+    songs: { label: '연습곡', ico: '🎵', render: renderSongs, any: true },
     members: { label: '대원', ico: '👥', render: renderMembers, roles: ['admin'] },
     schedule: { label: '일정', ico: '📅', render: renderSchedule, roles: ['admin'] },
     settings: { label: '설정', ico: '⚙', render: renderSettings, roles: ['admin'] },
@@ -285,7 +291,7 @@
   };
   const isStaff = () => STAFF.includes(S.role);
   const canSee = (t) => !!t
-    && (t.proxy ? S.isMember && S.proxyParts.length > 0 : t.self ? S.isMember : t.roles.includes(S.role))
+    && (t.any ? true : t.proxy ? S.isMember && S.proxyParts.length > 0 : t.self ? S.isMember : t.roles.includes(S.role))
     && (!S.mustChange || t === TABS.account);
   // 임원은 탭이 많아지므로 [내 정보]를 탭바에서 빼고 [내 출석] 화면의 버튼·이름표로 들어감
   const inTabbar = (key, t) => canSee(t) && !(key === 'account' && isStaff() && !S.mustChange);
@@ -846,6 +852,198 @@
 
   // 인터넷이 다시 연결되면 바로 저장 시도
   window.addEventListener('online', () => { if (S.draft.size) flushSave(); });
+
+  // ------------------------------------------------------------------
+  // 연습곡 (찬양곡집 · 찬송가 · 유튜브 음원)
+  // ------------------------------------------------------------------
+  const songTitle = (x) => (x.hymn_no ? `찬송가 ${x.hymn_no}장` : x.songbook || '');
+
+  function ytButton(label, url, primary) {
+    if (!/^https:\/\//.test(url || '')) return null;
+    return h('a', { class: 'btn' + (primary ? ' primary' : '') + ' yt', href: url, target: '_blank', rel: 'noopener noreferrer' }, '▶ ', label);
+  }
+
+  async function renderSongs() {
+    const isAdmin = S.role === 'admin';
+    const t = today();
+    const range = S.songPast ? { p_from: addDays(t, -120), p_to: addDays(t, -1) } : { p_from: t, p_to: addDays(t, 42) };
+    const d = await run(() => api('gloria_songs', { p_token: S.token, ...range }));
+    if (S.tab !== 'songs') return;
+    if (!d) return view(h('h1', null, '연습곡'), h('div', { class: 'empty' }, '불러오지 못했습니다.'));
+    const myPart = d.my_part;
+    let evs = d.events.filter((e) => !e.cancelled);
+    if (!isAdmin) evs = evs.filter((e) => e.songs.length);
+    if (S.songPast) evs = evs.slice().reverse();
+
+    const cards = evs.map((e) => h('div', { class: 'card song-card' },
+      h('div', { class: 'card-title' },
+        h('h2', null, `${fmtDate(e.event_date)} ${e.title}`, e.event_date === t ? h('span', { class: 'tag ok' }, '오늘') : null),
+        isAdmin ? h('button', { type: 'button', class: 'btn small', onclick: () => songEditor(e) }, e.songs.length ? '편집' : '+ 곡 넣기') : null),
+      e.songs.length ? e.songs.map((x) => {
+        const partUrls = Object.entries(x.urls || {});
+        const mine = myPart && x.urls && x.urls[myPart];
+        return h('div', { class: 'song' },
+          h('div', { class: 'song-title' }, songTitle(x)),
+          x.note ? h('div', { class: 'song-note' }, x.note) : null,
+          h('div', { class: 'song-links' },
+            x.url_all ? ytButton('음원 듣기', x.url_all, true) : null,
+            mine ? ytButton(`내 파트(${PART_NAME[myPart]}) 음원`, mine, !x.url_all) : null,
+            // 관리자·파트장 아닌 경우엔 내 파트만, 관리자는 모든 파트 음원 버튼
+            isAdmin ? partUrls.filter(([k]) => k !== myPart).map(([k, u]) => ytButton(`${PART_NAME[k]} 음원`, u, false)) : null));
+      }) : h('div', { class: 'muted small' }, '아직 연습곡이 없습니다.')));
+
+    view(h('h1', null, '연습곡'),
+      h('div', { class: 'card' },
+        chips([['up', '다가오는 일정'], ['past', '지난 일정']], S.songPast ? 'past' : 'up', (v) => { S.songPast = v === 'past'; renderSongs(); }),
+        isAdmin ? h('div', { class: 'btn-row' },
+          h('button', { type: 'button', class: 'btn', onclick: songbookManager }, '📚 찬양곡집 관리'),
+          h('button', { type: 'button', class: 'btn', onclick: noteManager }, '🏷 비고 항목 관리')) : null),
+      cards.length ? cards : h('div', { class: 'card empty' }, S.songPast ? '지난 연습곡이 없습니다.' : '다가오는 일정에 등록된 연습곡이 없습니다.'),
+      !isAdmin ? h('p', { class: 'muted small' }, '▶ 버튼을 누르면 유튜브가 열립니다. 연습곡은 지휘자·총무가 등록합니다.') : null);
+  }
+
+  // 일정의 연습곡 편집: 곡마다 [찬송가 | 사용 중인 곡집] 선택, 찬송가면 장수 + 비고 버튼(기타 = 직접 입력)
+  async function songEditor(ev) {
+    const opt = await run(() => api('gloria_song_options', { p_token: S.token }));
+    if (!opt) return;
+    const notes = opt.notes.filter((n) => n.active);
+    const items = ev.songs.length
+      ? ev.songs.map((x) => ({
+        songbook_id: x.songbook_id, hymn_no: x.hymn_no,
+        tokens: x.note ? x.note.split(/\s*,\s*/).filter(Boolean) : [],
+        url_all: x.url_all || '', urls: { ...(x.urls || {}) }, showParts: Object.keys(x.urls || {}).length > 0,
+      }))
+      : [{ songbook_id: null, hymn_no: null, tokens: [], url_all: '', urls: {}, showParts: false, isHymn: false }];
+    for (const it of items) it.isHymn = !!it.hymn_no;
+    const box = h('div');
+    let close;
+
+    const draw = () => {
+      box.replaceChildren(...items.map((it, idx) => {
+        // 사용 중인 곡집 + (지금 고른 곡집이 사용 안 함이어도 표시)
+        const books = opt.songbooks.filter((b) => b.active || b.id === it.songbook_id);
+        const sel = h('select', {
+          'aria-label': '곡집 선택',
+          onchange: (e) => {
+            const v = e.target.value;
+            it.isHymn = v === 'hymn';
+            it.songbook_id = v && v !== 'hymn' ? Number(v) : null;
+            if (!it.isHymn) { it.hymn_no = null; it.tokens = []; }
+            draw();
+          },
+        },
+        h('option', { value: '' }, '곡집 선택'),
+        h('option', { value: 'hymn', selected: it.isHymn }, '찬송가'),
+        books.map((b) => h('option', { value: String(b.id), selected: !it.isHymn && it.songbook_id === b.id }, b.name + (b.active ? '' : ' (사용 안 함)'))));
+
+        const hymn = it.isHymn ? h('div', { class: 'hymn-box' },
+          h('label', { class: 'field' }, h('span', null, '장'),
+            h('input', {
+              type: 'text', inputmode: 'numeric', maxlength: '3', value: it.hymn_no || '', placeholder: '예: 100',
+              oninput: (e) => { e.target.value = e.target.value.replace(/\D/g, ''); it.hymn_no = e.target.value ? Number(e.target.value) : null; },
+            })),
+          h('div', { class: 'field' }, h('span', null, '비고 (누른 순서대로)'),
+            h('div', { class: 'note-preview' }, it.tokens.length ? it.tokens.join(', ') : h('span', { class: 'muted' }, '아래 버튼을 누르세요')),
+            h('div', { class: 'note-chips' },
+              notes.map((n) => h('button', { type: 'button', class: 'chip', onclick: () => { it.tokens.push(n.label); draw(); } }, n.label)),
+              h('button', { type: 'button', class: 'chip', onclick: () => { it.other = true; draw(); } }, '기타'),
+              it.tokens.length ? h('button', { type: 'button', class: 'chip', onclick: () => { it.tokens.pop(); draw(); } }, '↩ 하나 지우기') : null,
+              it.tokens.length ? h('button', { type: 'button', class: 'chip', onclick: () => { it.tokens = []; draw(); } }, '모두 지우기') : null),
+            it.other ? (() => {
+              const inp = h('input', { type: 'text', maxlength: '40', placeholder: '직접 입력 (예: 마지막 절 반복)' });
+              return h('div', { style: 'display:flex;gap:8px;margin-top:8px' }, inp,
+                h('button', {
+                  type: 'button', class: 'btn small', style: 'flex:none',
+                  onclick: () => { const v = inp.value.trim().replace(/,/g, ' '); if (v) it.tokens.push(v); it.other = false; draw(); },
+                }, '추가'));
+            })() : null)) : null;
+
+        const urlInput = (val, ph, onset) => h('input', {
+          type: 'url', inputmode: 'url', value: val || '', placeholder: ph, autocomplete: 'off',
+          oninput: (e) => onset(e.target.value.trim()),
+        });
+
+        return h('div', { class: 'card song-edit' },
+          h('div', { class: 'card-title' }, h('b', null, `곡 ${idx + 1}`),
+            items.length > 1 || it.songbook_id || it.isHymn
+              ? h('button', { type: 'button', class: 'btn small danger', onclick: () => { items.splice(idx, 1); draw(); } }, '삭제') : null),
+          h('label', { class: 'field' }, h('span', null, '찬양곡집 / 찬송가'), sel),
+          hymn,
+          h('label', { class: 'field' }, h('span', null, '유튜브 음원 (전체)'),
+            urlInput(it.url_all, 'https://youtu.be/…', (v) => { it.url_all = v; })),
+          it.showParts
+            ? PARTS.map(([k, l]) => h('label', { class: 'field' }, h('span', null, `${l} 음원`),
+              urlInput(it.urls[k], 'https://youtu.be/…', (v) => { it.urls[k] = v; })))
+            : h('button', { type: 'button', class: 'btn small', onclick: () => { it.showParts = true; draw(); } }, '+ 파트별 음원 추가'));
+      }),
+      h('button', { type: 'button', class: 'btn block', style: 'margin-bottom:12px', onclick: () => { items.push({ songbook_id: null, hymn_no: null, tokens: [], url_all: '', urls: {}, showParts: false, isHymn: false }); draw(); } }, '+ 곡 추가'),
+      h('button', { type: 'button', class: 'btn primary block', onclick: save }, '저장'));
+    };
+
+    const save = async () => {
+      const out = [];
+      for (const [i, it] of items.entries()) {
+        if (!it.isHymn && !it.songbook_id) {
+          if (!it.url_all && !Object.values(it.urls).some(Boolean)) continue; // 빈 곡은 무시
+          return toast(`곡 ${i + 1}: 곡집 또는 찬송가를 고르세요.`, true);
+        }
+        if (it.isHymn && !it.hymn_no) return toast(`곡 ${i + 1}: 찬송가 장수를 입력하세요.`, true);
+        out.push({
+          ...(it.isHymn ? { hymn_no: it.hymn_no, note: it.tokens.join(', ') } : { songbook_id: it.songbook_id }),
+          url_all: it.url_all, urls: it.urls,
+        });
+      }
+      const r = await run(() => api('gloria_event_songs_save', { p_token: S.token, p_event_id: ev.id, p_items: out }));
+      if (!r) return;
+      close();
+      toast('연습곡을 저장했습니다.');
+      renderSongs();
+    };
+
+    close = openSheet(`${fmtDate(ev.event_date)} ${ev.title} · 연습곡`, h('div', null,
+      !opt.songbooks.some((b) => b.active) ? h('div', { class: 'notice warn', style: 'margin:0 0 10px' }, '사용 중인 찬양곡집이 없습니다. [📚 찬양곡집 관리]에서 먼저 등록하세요. (찬송가는 바로 쓸 수 있습니다)') : null,
+      box));
+    draw();
+  }
+
+  // 찬양곡집 / 비고 항목 관리 (공통 모양)
+  function optionManager({ title, key, field, saveFn, help, placeholder }) {
+    return async function open() {
+      const opt = await run(() => api('gloria_song_options', { p_token: S.token }));
+      if (!opt) return;
+      const list = opt[key];
+      const input = h('input', { type: 'text', maxlength: field === 'name' ? '40' : '20', placeholder });
+      let close;
+      const reopen = () => { close(); open(); };
+      const add = async () => {
+        const v = input.value.trim();
+        if (!v) return toast('이름을 입력하세요.', true);
+        const r = await run(() => api(saveFn, { p_token: S.token, p_id: null, [field === 'name' ? 'p_name' : 'p_label']: v, p_active: true }));
+        if (r) { toast('추가했습니다.'); reopen(); }
+      };
+      const toggle = async (x) => {
+        const r = await run(() => api(saveFn, { p_token: S.token, p_id: x.id, [field === 'name' ? 'p_name' : 'p_label']: x[field], p_active: !x.active }));
+        if (r) reopen();
+      };
+      close = openSheet(title, h('div', null,
+        h('p', { class: 'muted small', style: 'margin-top:0' }, help),
+        h('div', { style: 'display:flex;gap:8px;margin-bottom:12px' }, input,
+          h('button', { type: 'button', class: 'btn primary', style: 'flex:none', onclick: add }, '추가')),
+        list.length ? h('div', { class: 'card' }, list.map((x) => h('div', { class: 'list-item' },
+          h('div', { class: 'list-main' }, h('div', { class: 't' }, x[field],
+            h('span', { class: 'tag' + (x.active ? ' ok' : '') }, x.active ? '사용 중' : '사용 안 함'))),
+          h('button', { type: 'button', class: 'btn small', onclick: () => toggle(x) }, x.active ? '사용 안 함으로' : '다시 사용'))))
+          : h('div', { class: 'empty' }, '등록된 항목이 없습니다.')));
+    };
+  }
+  const songbookManager = optionManager({
+    title: '찬양곡집 관리', key: 'songbooks', field: 'name', saveFn: 'gloria_songbook_save', placeholder: '예: 중앙성가 70',
+    help: '몇 달 동안 쓸 찬양곡집을 등록하세요. 다 쓴 곡집은 "사용 안 함"으로 바꾸면 선택 목록에서 숨겨집니다(지난 기록은 그대로 남음). 찬송가는 항상 맨 위에 있으므로 등록하지 않아도 됩니다.',
+  });
+  const noteManager = optionManager({
+    title: '비고 항목 관리', key: 'notes', field: 'label', saveFn: 'gloria_note_item_save', placeholder: '예: 6절',
+    help: '찬송가를 고를 때 누르는 비고 버튼입니다(1절, 2절, 간주 …). 버튼에 없는 내용은 편집 화면에서 "기타"를 눌러 직접 쓸 수 있습니다.',
+  });
 
   // ------------------------------------------------------------------
   // 통계

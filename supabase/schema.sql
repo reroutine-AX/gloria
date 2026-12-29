@@ -126,6 +126,43 @@ do $$ begin
   end if;
 end $$;
 
+-- 찬양곡집 (예: 중앙성가 70). 몇 달 쓰고 끝나면 '사용 안 함'으로 바꿔 선택 목록에서 숨김
+create table if not exists gloria.songbooks (
+  id         bigint generated always as identity primary key,
+  name       text not null unique check (length(btrim(name)) between 1 and 40),
+  active     boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+-- 찬송가 비고 버튼 항목 (1절, 2절, 간주 …)
+create table if not exists gloria.note_items (
+  id     bigint generated always as identity primary key,
+  label  text not null unique check (length(btrim(label)) between 1 and 20),
+  sort   int not null default 100,
+  active boolean not null default true
+);
+insert into gloria.note_items (label, sort) values
+  ('1절', 10), ('2절', 20), ('3절', 30), ('4절', 40), ('5절', 50),
+  ('전주', 60), ('간주', 70), ('후렴', 80), ('후주', 90)
+on conflict (label) do nothing;
+
+-- 일정별 연습곡 (곡집 또는 찬송가 n장) + 유튜브 음원(전체/파트별)
+create table if not exists gloria.event_songs (
+  id          bigint generated always as identity primary key,
+  event_id    bigint not null references gloria.events (id) on delete cascade,
+  sort        int not null default 0,
+  songbook_id bigint references gloria.songbooks (id) on delete restrict,
+  hymn_no     int check (hymn_no between 1 and 999),
+  note        text check (length(note) <= 200),
+  url_all     text check (length(url_all) <= 300),
+  url_soprano text check (length(url_soprano) <= 300),
+  url_alto    text check (length(url_alto) <= 300),
+  url_tenor   text check (length(url_tenor) <= 300),
+  url_bass    text check (length(url_bass) <= 300),
+  check ((songbook_id is null) <> (hymn_no is null))
+);
+create index if not exists event_songs_event_idx on gloria.event_songs (event_id, sort);
+
 -- 하루 단위 대리 출석 위임: 그날(delegate_date)에만 해당 파트 출석을 체크할 수 있음
 create table if not exists gloria.delegations (
   id            bigint generated always as identity primary key,
@@ -950,6 +987,153 @@ begin
   ) into result;
 
   return result;
+end $$;
+
+-- ===== 연습곡 · 찬양곡집 =====
+
+-- 유튜브 주소만 허용(다른 사이트·스크립트 링크 차단). 빈 값은 null
+create or replace function gloria.clean_url(p text)
+returns text language plpgsql immutable
+set search_path = gloria, pg_temp
+as $$
+declare v text := nullif(btrim(coalesce(p, '')), '');
+begin
+  if v is null then
+    return null;
+  end if;
+  if v !~* '^https://([a-z0-9-]+\.)?(youtube\.com|youtu\.be)/[^\s<>"'']*$' or length(v) > 300 then
+    raise exception 'BAD_URL';
+  end if;
+  return v;
+end $$;
+
+-- 곡집·비고 항목 목록 (로그인한 누구나 조회)
+create or replace function public.gloria_song_options(p_token uuid)
+returns json language plpgsql stable security definer
+set search_path = gloria, pg_temp
+as $$
+begin
+  perform gloria.auth(p_token);
+  return json_build_object(
+    'songbooks', coalesce((select json_agg(json_build_object('id', id, 'name', name, 'active', active)
+                                           order by active desc, created_at desc, id desc)
+                             from gloria.songbooks), '[]'::json),
+    'notes', coalesce((select json_agg(json_build_object('id', id, 'label', label, 'active', active)
+                                       order by sort, id)
+                         from gloria.note_items), '[]'::json));
+end $$;
+
+create or replace function public.gloria_songbook_save(p_token uuid, p_id bigint, p_name text, p_active boolean)
+returns json language plpgsql volatile security definer
+set search_path = gloria, pg_temp
+as $$
+declare v_id bigint;
+begin
+  perform gloria.auth_admin(p_token);
+  if p_id is null then
+    insert into gloria.songbooks (name, active) values (btrim(p_name), coalesce(p_active, true))
+    returning id into v_id;
+  else
+    update gloria.songbooks set name = btrim(p_name), active = coalesce(p_active, active)
+     where id = p_id returning id into v_id;
+  end if;
+  return json_build_object('id', v_id);
+exception when unique_violation then
+  raise exception 'DUPLICATE_NAME';
+end $$;
+
+create or replace function public.gloria_note_item_save(p_token uuid, p_id bigint, p_label text, p_active boolean)
+returns json language plpgsql volatile security definer
+set search_path = gloria, pg_temp
+as $$
+declare v_id bigint;
+begin
+  perform gloria.auth_admin(p_token);
+  if p_id is null then
+    insert into gloria.note_items (label, sort, active)
+    values (btrim(p_label), coalesce((select max(sort) from gloria.note_items), 0) + 10, coalesce(p_active, true))
+    returning id into v_id;
+  else
+    update gloria.note_items set label = btrim(p_label), active = coalesce(p_active, active)
+     where id = p_id returning id into v_id;
+  end if;
+  return json_build_object('id', v_id);
+exception when unique_violation then
+  raise exception 'DUPLICATE_NAME';
+end $$;
+
+-- 일정의 연습곡 전체 저장(교체): p_items = [{"songbook_id":1} | {"hymn_no":100,"note":"1절, 2절"}, + url_all, urls{soprano..}]
+create or replace function public.gloria_event_songs_save(p_token uuid, p_event_id bigint, p_items jsonb)
+returns json language plpgsql volatile security definer
+set search_path = gloria, pg_temp
+as $$
+declare
+  it jsonb;
+  i int := 0;
+begin
+  perform gloria.auth_admin(p_token);
+  if not exists (select 1 from gloria.events where id = p_event_id) then
+    raise exception 'NO_EVENT';
+  end if;
+  if jsonb_typeof(p_items) <> 'array' or jsonb_array_length(p_items) > 20 then
+    raise exception 'BAD_ITEMS';
+  end if;
+  delete from gloria.event_songs where event_id = p_event_id;
+  for it in select * from jsonb_array_elements(p_items) loop
+    i := i + 1;
+    insert into gloria.event_songs (event_id, sort, songbook_id, hymn_no, note,
+                                    url_all, url_soprano, url_alto, url_tenor, url_bass)
+    values (p_event_id, i,
+            nullif(it ->> 'songbook_id', '')::bigint,
+            nullif(it ->> 'hymn_no', '')::int,
+            nullif(btrim(coalesce(it ->> 'note', '')), ''),
+            gloria.clean_url(it ->> 'url_all'),
+            gloria.clean_url(it -> 'urls' ->> 'soprano'),
+            gloria.clean_url(it -> 'urls' ->> 'alto'),
+            gloria.clean_url(it -> 'urls' ->> 'tenor'),
+            gloria.clean_url(it -> 'urls' ->> 'bass'));
+  end loop;
+  return json_build_object('saved', i);
+exception
+  when check_violation then raise exception 'BAD_SONG';
+  when foreign_key_violation then raise exception 'BAD_SONG';
+end $$;
+
+-- 기간 내 일정별 연습곡 (로그인한 누구나). my_part = 개인 로그인은 본인 파트, 파트장은 그 파트
+create or replace function public.gloria_songs(p_token uuid, p_from date, p_to date)
+returns json language plpgsql volatile security definer
+set search_path = gloria, pg_temp
+as $$
+declare
+  v_role text := gloria.auth(p_token);
+  v_part text;
+begin
+  if p_from is null or p_to is null or p_to < p_from or p_to - p_from > 400 then
+    raise exception 'BAD_RANGE';
+  end if;
+  perform gloria.ensure_sundays(p_from, p_to);
+  select m.part into v_part from gloria.sessions s join gloria.members m on m.id = s.member_id
+   where s.token = p_token;
+  if v_part is null and v_role in ('soprano', 'alto', 'tenor', 'bass') then
+    v_part := v_role;
+  end if;
+  return json_build_object(
+    'my_part', v_part,
+    'events', coalesce((
+      select json_agg(json_build_object(
+               'id', e.id, 'event_date', e.event_date, 'kind', e.kind, 'title', e.title, 'cancelled', e.cancelled,
+               'songs', coalesce((
+                 select json_agg(json_build_object(
+                          'songbook_id', es.songbook_id, 'songbook', sb.name, 'hymn_no', es.hymn_no, 'note', es.note,
+                          'url_all', es.url_all,
+                          'urls', json_strip_nulls(json_build_object('soprano', es.url_soprano, 'alto', es.url_alto,
+                                                                     'tenor', es.url_tenor, 'bass', es.url_bass)))
+                        order by es.sort)
+                   from gloria.event_songs es left join gloria.songbooks sb on sb.id = es.songbook_id
+                  where es.event_id = e.id), '[]'::json))
+             order by e.event_date, gloria.kind_order(e.kind), e.id)
+        from gloria.events e
+       where e.event_date between p_from and p_to), '[]'::json));
 end $$;
 
 -- ===== 관리자 전용: 대원 관리 =====

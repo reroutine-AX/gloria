@@ -858,9 +858,60 @@
   // ------------------------------------------------------------------
   const songTitle = (x) => (x.hymn_no ? `찬송가 ${x.hymn_no}장` : x.songbook || '');
 
-  function ytButton(label, url, primary) {
+  // 유튜브 주소 → 앱 안에서 재생할 embed 주소 (영상 ID·재생목록·시작 시간 지원)
+  function ytEmbed(url) {
+    let u;
+    try { u = new URL(url); } catch (_) { return null; }
+    const host = u.hostname.replace(/^(www\.|m\.|music\.)/, '');
+    let id = null;
+    if (host === 'youtu.be') id = u.pathname.split('/')[1];
+    else if (host === 'youtube.com') {
+      const seg = u.pathname.split('/').filter(Boolean);
+      if (seg[0] === 'watch') id = u.searchParams.get('v');
+      else if (['shorts', 'embed', 'live', 'v'].includes(seg[0])) id = seg[1];
+    } else return null;
+    const list = u.searchParams.get('list');
+    const t = u.searchParams.get('t') || u.searchParams.get('start') || '';
+    let start = 0;
+    const m = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/.exec(t);
+    if (t && m) start = (+m[1] || 0) * 3600 + (+m[2] || 0) * 60 + (+m[3] || 0);
+    const q = new URLSearchParams({ rel: '0', playsinline: '1', autoplay: '1' });
+    if (start) q.set('start', String(start));
+    if (list) q.set('list', list);
+    if (id && /^[\w-]{6,20}$/.test(id)) return `https://www.youtube-nocookie.com/embed/${id}?${q}`;
+    if (list && /^[\w-]+$/.test(list)) return `https://www.youtube-nocookie.com/embed/videoseries?${q}`;
+    return null;
+  }
+
+  // 앱 안 유튜브 창: 악보 영상을 보면서 연습. 가로로 돌리면 화면 가득
+  function openPlayer(title, url) {
+    const src = ytEmbed(url);
+    if (!src) { window.open(url, '_blank', 'noopener'); return; }
+    const close = () => { wrap.remove(); document.removeEventListener('keydown', onKey); document.body.classList.remove('no-scroll'); };
+    const onKey = (e) => { if (e.key === 'Escape') close(); };
+    const wrap = h('div', { class: 'player-backdrop', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+      h('div', { class: 'player-head' },
+        h('div', { class: 'player-title' }, title),
+        h('button', { type: 'button', class: 'player-close', 'aria-label': '닫기', onclick: close }, '✕ 닫기')),
+      h('div', { class: 'player-frame' },
+        h('iframe', {
+          src, title, allow: 'autoplay; encrypted-media; picture-in-picture; fullscreen',
+          allowfullscreen: true, referrerpolicy: 'strict-origin-when-cross-origin',
+        })),
+      h('div', { class: 'player-foot' },
+        h('span', null, '📱 가로로 돌리면 악보를 크게 볼 수 있습니다'),
+        h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, '유튜브 앱에서 열기 ›')));
+    document.addEventListener('keydown', onKey);
+    document.body.classList.add('no-scroll');
+    document.body.append(wrap);
+  }
+
+  function ytButton(label, url, primary, title) {
     if (!/^https:\/\//.test(url || '')) return null;
-    return h('a', { class: 'btn' + (primary ? ' primary' : '') + ' yt', href: url, target: '_blank', rel: 'noopener noreferrer' }, '▶ ', label);
+    return h('button', {
+      type: 'button', class: 'btn' + (primary ? ' primary' : '') + ' yt',
+      onclick: () => openPlayer(title ? `${title} · ${label}` : label, url),
+    }, '▶ ', label);
   }
 
   async function renderSongs() {
@@ -886,10 +937,10 @@
           h('div', { class: 'song-title' }, songTitle(x)),
           x.note ? h('div', { class: 'song-note' }, x.note) : null,
           h('div', { class: 'song-links' },
-            x.url_all ? ytButton('음원 듣기', x.url_all, true) : null,
-            mine ? ytButton(`내 파트(${PART_NAME[myPart]}) 음원`, mine, !x.url_all) : null,
-            // 관리자·파트장 아닌 경우엔 내 파트만, 관리자는 모든 파트 음원 버튼
-            isAdmin ? partUrls.filter(([k]) => k !== myPart).map(([k, u]) => ytButton(`${PART_NAME[k]} 음원`, u, false)) : null));
+            x.url_all ? ytButton('악보·음원 보기', x.url_all, true, songTitle(x)) : null,
+            mine ? ytButton(`내 파트(${PART_NAME[myPart]})`, mine, !x.url_all, songTitle(x)) : null,
+            // 대원은 내 파트만, 관리자는 모든 파트 음원 버튼
+            isAdmin ? partUrls.filter(([k]) => k !== myPart).map(([k, u]) => ytButton(PART_NAME[k], u, false, songTitle(x))) : null));
       }) : h('div', { class: 'muted small' }, '아직 연습곡이 없습니다.')));
 
     view(h('h1', null, '연습곡'),
@@ -899,7 +950,7 @@
           h('button', { type: 'button', class: 'btn', onclick: songbookManager }, '📚 찬양곡집 관리'),
           h('button', { type: 'button', class: 'btn', onclick: noteManager }, '🏷 비고 항목 관리')) : null),
       cards.length ? cards : h('div', { class: 'card empty' }, S.songPast ? '지난 연습곡이 없습니다.' : '다가오는 일정에 등록된 연습곡이 없습니다.'),
-      !isAdmin ? h('p', { class: 'muted small' }, '▶ 버튼을 누르면 유튜브가 열립니다. 연습곡은 지휘자·총무가 등록합니다.') : null);
+      !isAdmin ? h('p', { class: 'muted small' }, '▶ 버튼을 누르면 앱 안에 유튜브 화면이 떠서 악보를 보며 연습할 수 있습니다. 연습곡은 지휘자·총무가 등록합니다.') : null);
   }
 
   // 일정의 연습곡 편집: 곡마다 [찬송가 | 사용 중인 곡집] 선택, 찬송가면 장수 + 비고 버튼(기타 = 직접 입력)
@@ -1000,7 +1051,27 @@
       renderSongs();
     };
 
+    // 지난 일정 곡 가져오기: 이 일정보다 앞선 가장 최근 일정의 연습곡을 그대로 복사(저장은 직접)
+    const copyPrev = async () => {
+      const d = await run(() => api('gloria_songs', { p_token: S.token, p_from: addDays(ev.event_date, -180), p_to: ev.event_date }));
+      if (!d) return;
+      const idx = d.events.findIndex((e) => e.id === ev.id);
+      const before = (idx >= 0 ? d.events.slice(0, idx) : d.events.filter((e) => e.event_date < ev.event_date));
+      const src = before.reverse().find((e) => e.songs.length && !e.cancelled);
+      if (!src) return toast('가져올 지난 연습곡이 없습니다.', true);
+      const filled = items.some((it) => it.isHymn || it.songbook_id || it.url_all);
+      if (!window.confirm(`${fmtDate(src.event_date)} ${src.title}의 연습곡 ${src.songs.length}개를 가져올까요?` + (filled ? '\n지금 입력한 내용은 바뀝니다.' : ''))) return;
+      items.splice(0, items.length, ...src.songs.map((x) => ({
+        songbook_id: x.songbook_id, hymn_no: x.hymn_no, isHymn: !!x.hymn_no,
+        tokens: x.note ? x.note.split(/\s*,\s*/).filter(Boolean) : [],
+        url_all: x.url_all || '', urls: { ...(x.urls || {}) }, showParts: Object.keys(x.urls || {}).length > 0,
+      })));
+      draw();
+      toast('가져왔습니다. 확인 후 [저장]을 누르세요.');
+    };
+
     close = openSheet(`${fmtDate(ev.event_date)} ${ev.title} · 연습곡`, h('div', null,
+      h('button', { type: 'button', class: 'btn block', style: 'margin-bottom:12px', onclick: copyPrev }, '📋 지난 일정 곡 가져오기'),
       !opt.songbooks.some((b) => b.active) ? h('div', { class: 'notice warn', style: 'margin:0 0 10px' }, '사용 중인 찬양곡집이 없습니다. [📚 찬양곡집 관리]에서 먼저 등록하세요. (찬송가는 바로 쓸 수 있습니다)') : null,
       box));
     draw();

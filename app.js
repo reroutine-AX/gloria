@@ -612,7 +612,7 @@
       h('button', { type: 'button', class: 'btn small', onclick: () => setAll(true, false) }, '전원 출석'),
       h('button', { type: 'button', class: 'btn small', onclick: () => { if (window.confirm('모두 결석으로 바꿀까요?')) setAll(false, false); } }, '전원 결석')) : null;
     const startHint = editable && untouched
-      ? h('div', { class: 'notice info', style: 'margin:0 0 10px' }, '온 사람만 [출석]을 누르세요. 처음 누르는 순간 나머지는 자동으로 결석 처리됩니다.')
+      ? h('div', { class: 'notice info', style: 'margin:0 0 10px' }, '온 사람의 이름만 누르세요(초록 = 출석). 처음 누르는 순간 나머지는 자동으로 결석(빨강) 처리됩니다.')
       : null;
 
     const list = h('div', { class: 'roster' });
@@ -623,19 +623,16 @@
         lastPart = m.part;
       }
       const v = currentValue(m);
-      list.append(h('div', { class: 'member-row' },
-        h('div', { class: 'member-name' + (S.draft.has(m.id) ? ' changed' : '') }, m.name),
-        h('div', { class: 'seg', role: 'group', 'aria-label': `${m.name} 출석 여부` },
-          h('button', {
-            type: 'button', class: 'p' + (v === true ? ' on' : ''), disabled: !editable,
-            'aria-pressed': v === true ? 'true' : 'false',
-            onclick: () => tap(m, v !== true),
-          }, '출석'),
-          h('button', {
-            type: 'button', class: 'a' + (v === false ? ' on' : ''), disabled: !editable,
-            'aria-pressed': v === false ? 'true' : 'false',
-            onclick: () => tap(m, false),
-          }, '결석'))));
+      // 이름 칸 전체가 버튼: 미체크/결석 → 출석(초록), 출석 → 결석(빨강)
+      const st = v === true ? 'p' : v === false ? 'a' : 'n';
+      list.append(h('button', {
+        type: 'button', class: `member-tile ${st}` + (S.draft.has(m.id) ? ' changed' : ''), disabled: !editable,
+        'aria-pressed': v === true ? 'true' : 'false',
+        'aria-label': `${m.name} ${v === true ? '출석' : v === false ? '결석' : '미체크'}`,
+        onclick: () => tap(m, v !== true),
+      },
+        h('span', { class: 'tile-name' }, m.name),
+        h('span', { class: 'tile-state' }, v === true ? '✓ 출석' : v === false ? '결석' : '미체크')));
     }
     if (!members.length) list.append(h('div', { class: 'empty' }, '이 날짜에 활동 중인 대원이 없습니다.'));
 
@@ -643,7 +640,7 @@
 
     const title = proxy ? `대리 체크 · ${PART_NAME[S.proxyPart]}` : isAdmin ? '출석 체크 · 현황' : `출석 체크 · ${PART_NAME[S.role]}`;
     view(h('h1', null, title), head, parts, expiredNote, counter, startHint, bulk, list,
-      editable ? h('p', { class: 'muted small' }, '누르는 즉시 자동으로 저장됩니다. [출석]을 잘못 눌렀으면 한 번 더 누르면 결석으로 바뀝니다.') : null,
+      editable ? h('p', { class: 'muted small' }, '이름을 누르면 출석(초록), 한 번 더 누르면 결석(빨강)으로 바뀌고 즉시 자동 저장됩니다.') : null,
       saveBar);
   }
 

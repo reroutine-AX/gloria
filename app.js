@@ -1926,25 +1926,32 @@
       await openApp();
     };
     const canKeep = forced && S.canKeepPin;
+    const form = h('form', { class: 'card', style: 'scroll-margin-top:72px', onsubmit: save },
+      h('h2', null, '개인 PIN 변경'),
+      h('label', { class: 'field' }, h('span', null, forced ? '처음 받은 PIN' : '현재 PIN'), cur),
+      h('div', { class: 'row-2' },
+        h('label', { class: 'field' }, h('span', null, '새 PIN'), n1),
+        h('label', { class: 'field' }, h('span', null, '새 PIN 확인'), n2)),
+      h('button', { type: 'submit', class: 'btn primary block' }, 'PIN 변경'),
+      h('p', { class: 'muted small' }, 'PIN을 잊어버리면 지휘자 또는 총무에게 재발급을 요청하세요.'));
+    form.hidden = canKeep;   // 두 버튼 중 [새 PIN으로 바꾸기]를 누르면 열림
     const info = S.myInfo;
-    view(h('h1', null, forced ? '새 PIN 정하기' : '내 정보'),
-      forced ? h('div', { class: 'notice warn' },
+    view(h('h1', null, canKeep ? 'PIN 정하기' : forced ? '새 PIN 정하기' : '내 정보'),
+      forced && !canKeep ? h('div', { class: 'notice warn', style: 'margin:0 0 12px' },
         '처음 받은 PIN(휴대폰 뒷 4자리 등)은 다른 사람이 짐작하기 쉬우니 나만 아는 새 PIN을 권합니다. '
-          + (canKeep ? '바꾸지 않고 지금 PIN을 그대로 써도 됩니다.'
-            : '새 PIN으로 바꾸면 ' + (takesAttendance(S.selfPart) ? '출석 현황을' : '연습곡을') + ' 볼 수 있습니다.')) : null,
+          + '새 PIN으로 바꾸면 ' + (takesAttendance(S.selfPart) ? '출석 현황을' : '연습곡을') + ' 볼 수 있습니다.') : null,
       h('div', { class: 'card' },
         h('div', { class: 't', style: 'font-weight:700;font-size:18px' }, S.name || '',
           PART_NAME[S.selfPart || (info && info.part)] ? h('span', { class: 'tag part' }, PART_NAME[S.selfPart || info.part]) : null),
         info ? h('div', { class: 'muted small' }, `시작일 ${info.start_date}` + (info.end_date ? ` · 탈퇴일 ${info.end_date}` : '')) : null),
-      canKeep ? h('button', { type: 'button', class: 'btn block', style: 'margin:0 0 12px', onclick: keep }, '지금 PIN 그대로 사용하기') : null,
-      h('form', { class: 'card', onsubmit: save },
-        h('h2', null, '개인 PIN 변경'),
-        h('label', { class: 'field' }, h('span', null, forced ? '처음 받은 PIN' : '현재 PIN'), cur),
-        h('div', { class: 'row-2' },
-          h('label', { class: 'field' }, h('span', null, '새 PIN'), n1),
-          h('label', { class: 'field' }, h('span', null, '새 PIN 확인'), n2)),
-        h('button', { type: 'submit', class: 'btn primary block' }, 'PIN 변경'),
-        h('p', { class: 'muted small' }, 'PIN을 잊어버리면 지휘자 또는 총무에게 재발급을 요청하세요.')),
+      canKeep ? h('div', { class: 'card' },
+        h('h2', null, '둘 중 하나를 고르세요'),
+        h('button', { type: 'button', class: 'btn primary block', onclick: keep }, '지금 PIN 그대로 사용하기'),
+        h('button', { type: 'button', class: 'btn primary block', style: 'margin-top:10px', onclick: () => {
+          form.hidden = false; form.scrollIntoView({ behavior: 'smooth', block: 'start' }); cur.focus({ preventScroll: true });
+        } }, '새 PIN으로 바꾸기'),
+        h('p', { class: 'muted small', style: 'margin-bottom:0' }, '휴대폰 뒷 4자리는 다른 사람이 짐작하기 쉬워 새 PIN을 권합니다.')) : null,
+      form,
       h('div', { class: 'card' },
         h('h2', null, '홈 화면에 추가'),
         h('p', { class: 'small' }, '아이폰(사파리): 아래 공유 버튼 → "홈 화면에 추가"'),

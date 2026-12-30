@@ -463,6 +463,14 @@
     return `${done.map((k) => PART_NAME[k]).join(' / ')} 입력`;
   }
 
+  // 일정 칸 아래의 입력 상태 칸: 입력 전(노랑) · 일부 파트 입력(파랑) · 모두 입력(초록)
+  function statusBar(e) {
+    const text = inputStatus(e);
+    if (!text) return null;
+    const kind = text === '입력 전' ? 'none' : text.endsWith('✓') ? 'done' : 'part';
+    return h('div', { class: `input-status ${kind}` }, text);
+  }
+
   const isProxy = () => S.tab === 'proxy';
 
   async function loadEvents() {
@@ -565,11 +573,11 @@
         h('div', { class: 'event-pick' },
           h('div', { class: 'ep-text', 'aria-hidden': 'true' },
             h('b', null, fmtDate(ev.event_date)),
-            h('span', null, eventTitle(ev)),
-            inputStatus(ev) ? h('span', { class: 'ep-status' }, inputStatus(ev)) : null),
+            h('span', null, eventTitle(ev))),
           h('span', { class: 'ep-arrow', 'aria-hidden': 'true' }, '▼'),
           select),
         h('button', { type: 'button', class: 'icon-btn', 'aria-label': '다음 일정', disabled: idx <= 0, onclick: () => step(-1) }, '›')),
+      statusBar(ev),
       ev.memo ? h('div', { class: 'notice info' }, ev.memo) : null,
       ev.cancelled ? h('div', { class: 'notice bad' }, '취소된 일정입니다. 출석 통계에서 제외됩니다.') : null,
       !ev.cancelled && ev.event_date > today() ? h('div', { class: 'notice warn' }, '아직 진행되지 않은 일정입니다. 당일부터 체크할 수 있습니다.') : null);

@@ -198,11 +198,17 @@ body.no-scroll { overflow: hidden; }
 }
 .event-pick:focus-within { outline: 3px solid var(--primary); outline-offset: 2px; }
 .ep-text { flex: 1; min-width: 0; }
-/* 날짜와 일정 이름은 한 줄에 이어서(길면 줄바꿈), 입력 상태는 아랫줄 */
+/* 날짜와 일정 이름은 한 줄에 이어서(길면 줄바꿈) */
 .ep-text b { margin-right: 5px; font-size: 20px; line-height: 1.3; white-space: nowrap; }
 .ep-text span { font-size: 16px; font-weight: 600; word-break: keep-all; }
-.ep-text .ep-status { display: block; margin-top: 2px; font-size: 14px; font-weight: 500; word-break: keep-all; }
 .ep-arrow { flex: none; font-size: 12px; }
+.input-status {
+  margin-top: 8px; padding: 9px 12px; border-radius: 10px;
+  text-align: center; font-size: 15px; font-weight: 700; word-break: keep-all;
+}
+.input-status.none { background: var(--warn-soft); color: var(--warn); }
+.input-status.part { background: var(--primary-soft); color: var(--primary); }
+.input-status.done { background: var(--ok-soft); color: var(--ok); }
 .event-pick select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
 .event-pick option { background: var(--card); color: var(--text); }
 .event-head .icon-btn {

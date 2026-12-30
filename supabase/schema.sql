@@ -279,15 +279,15 @@ as $$
                     and (h.return_date is null or h.return_date > p_date))
 $$;
 
--- 출석 기록이 없는 대원을 결석으로 셀 때가 되었는지: 지난 날짜는 항상, 오늘은 그 파트가 체크를 시작한 뒤부터
+-- 출석 기록이 없는 대원을 결석으로 셀 때가 되었는지: 지난 날짜는 항상, 오늘은 한 파트라도 체크를 시작한 뒤부터 네 파트 모두
 -- (오늘 아직 시작하지 않은 연습 때문에 출석률이 미리 떨어지지 않게 함. on_hold 와 같은 이유로 set 절 없음)
-create or replace function gloria.counts_now(p_event_id bigint, p_date date, p_part text)
+drop function if exists gloria.counts_now(bigint, date, text);  -- 예전 기준(파트별)
+create or replace function gloria.counts_now(p_event_id bigint, p_date date)
 returns boolean language sql stable
 as $$
   select p_date < gloria.today()
       or (p_date = gloria.today()
-          and exists (select 1 from gloria.attendance a join gloria.members m on m.id = a.member_id
-                       where a.event_id = p_event_id and m.part = p_part))
+          and exists (select 1 from gloria.attendance a where a.event_id = p_event_id))
 $$;
 
 -- 토큰 확인 → 역할 반환
@@ -626,7 +626,7 @@ begin
      where not e.cancelled and e.event_date between v_from and v_to
        and gloria.takes_attendance(me.part)
        and not gloria.on_hold(me.id, e.event_date)
-       and gloria.counts_now(e.id, e.event_date, me.part)
+       and gloria.counts_now(e.id, e.event_date)
   ), all_elig as (
     select m.id as member_id, m.part, m.end_date, coalesce(a.present, false) as present
       from gloria.events e
@@ -636,7 +636,7 @@ begin
      where not e.cancelled and e.event_date between v_from and v_to
        and gloria.takes_attendance(m.part)
        and not gloria.on_hold(m.id, e.event_date)
-       and gloria.counts_now(e.id, e.event_date, m.part)
+       and gloria.counts_now(e.id, e.event_date)
   ), rates as (
     -- 등수 대상: 이 기간에 대상 일정이 있는 대원 (이미 탈퇴한 대원은 본인 외 제외)
     select member_id, part,
@@ -1097,7 +1097,7 @@ begin
      where (v_part is null or m.part = v_part)
        and gloria.takes_attendance(m.part)
        and not gloria.on_hold(m.id, ev.event_date)
-       and gloria.counts_now(ev.id, ev.event_date, m.part)
+       and gloria.counts_now(ev.id, ev.event_date)
   )
   select json_build_object(
     'from', p_from,

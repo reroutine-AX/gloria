@@ -373,7 +373,7 @@
   function renderNotConfigured() {
     view(h('div', { class: 'login' },
       h('div', { class: 'login-head' },
-        h('img', { class: 'login-logo', src: 'icons/icon.svg?v=32', alt: '' }),
+        h('img', { class: 'login-logo', src: 'icons/icon.svg?v=33', alt: '' }),
         h('h1', null, '글로리아 출석')),
       h('div', { class: 'card' },
         h('h2', null, '서버 연결 설정이 필요합니다'),
@@ -416,7 +416,7 @@
 
     view(h('div', { class: 'login' },
       h('div', { class: 'login-head' },
-        h('img', { class: 'login-logo', src: 'icons/icon.svg?v=32', alt: '' }),
+        h('img', { class: 'login-logo', src: 'icons/icon.svg?v=33', alt: '' }),
         h('h1', null, '글로리아 찬양대'),
         h('div', { class: 'muted' }, '세한교회 · 출석체크')),
       h('form', { class: 'card', onsubmit: submit },
@@ -692,12 +692,13 @@
 
   function summaryCard(ev) {
     const p = ev.parts || {};
-    // 지난 일정은 입력이 없어도 결석으로 셈. 오늘은 그 파트가 입력을 시작한 뒤부터 셈(서버의 counts_now 와 같은 규칙)
-    const past = ev.event_date < today();
+    // 지난 일정은 입력이 없어도 결석으로 셈. 오늘은 한 파트라도 입력을 시작하면 네 파트 모두 셈(서버의 counts_now 와 같은 규칙)
+    const started = ev.event_date < today()
+      || (ev.event_date === today() && Object.values(p).some((x) => x.checked > 0));
     let tE = 0, tP = 0, tA = 0;
     const rows = PARTS.map(([key, label]) => {
       const x = p[key] || { eligible: 0, checked: 0, present: 0 };
-      const counted = !ev.cancelled && x.eligible > 0 && (past || x.checked > 0);
+      const counted = !ev.cancelled && x.eligible > 0 && started;
       const absent = counted ? x.eligible - x.present : 0;
       tE += x.eligible;
       if (counted) { tP += x.present; tA += absent; }
@@ -1346,7 +1347,7 @@
       !people.length ? h('div', { class: 'empty' }, '기간 내 대상 대원이 없습니다.') : null);
 
     const note = h('p', { class: 'muted small' },
-      '출석률 = 출석 ÷ (출석 + 결석). 출석을 누르지 않은 대원은 결석입니다. 오늘 일정은 파트에서 체크를 시작한 뒤부터 셉니다. 각 대원의 시작일 이전·탈퇴일 이후·홀드 기간 일정, 취소된 일정, 아직 진행되지 않은 일정은 제외됩니다.');
+      '출석률 = 출석 ÷ (출석 + 결석). 출석을 누르지 않은 대원은 결석입니다. 오늘 일정은 한 파트라도 체크를 시작하면 모든 파트를 함께 셉니다. 각 대원의 시작일 이전·탈퇴일 이후·홀드 기간 일정, 취소된 일정, 아직 진행되지 않은 일정은 제외됩니다.');
 
     view(h('h1', null, S.role === 'admin' ? '출석 통계' : `출석 통계 · ${PART_NAME[S.role]}`), filters, big, partCard, monthCard, personCard, note);
   }

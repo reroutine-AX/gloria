@@ -73,7 +73,7 @@ create index if not exists login_attempts_role_idx on gloria.login_attempts (rol
 create table if not exists gloria.members (
   id         bigint generated always as identity primary key,
   name       text not null check (length(btrim(name)) between 1 and 30),
-  part       text not null check (part in ('soprano', 'alto', 'tenor', 'bass')),
+  part       text not null check (part in ('soprano', 'alto', 'tenor', 'bass', 'conductor', 'accompanist')),
   start_date date not null,
   end_date   date,
   memo       text check (memo is null or length(memo) <= 200),
@@ -125,6 +125,12 @@ do $$ begin
       check (staff_role in ('soprano', 'alto', 'tenor', 'bass', 'admin'));
   end if;
 end $$;
+
+-- 지휘자(conductor)·반주자(accompanist)도 대원으로 등록(로그인·연습곡·임원 지정 가능, 출석 체크·통계에서는 제외)
+-- 이미 만들어진 테이블은 네 파트만 허용하므로 허용 값을 넓힘(기존 데이터는 그대로)
+alter table gloria.members drop constraint if exists members_part_check;
+alter table gloria.members add constraint members_part_check
+  check (part in ('soprano', 'alto', 'tenor', 'bass', 'conductor', 'accompanist'));
 
 -- 찬양곡집 (예: 중앙성가 70). 몇 달 쓰고 끝나면 '사용 안 함'으로 바꿔 선택 목록에서 숨김
 create table if not exists gloria.songbooks (
@@ -248,7 +254,13 @@ as $$ select (now() at time zone 'Asia/Seoul')::date $$;
 create or replace function gloria.part_order(p text)
 returns int language sql immutable
 set search_path = gloria, pg_temp
-as $$ select case p when 'soprano' then 1 when 'alto' then 2 when 'tenor' then 3 when 'bass' then 4 else 9 end $$;
+as $$ select case p when 'soprano' then 1 when 'alto' then 2 when 'tenor' then 3 when 'bass' then 4
+                    when 'conductor' then 5 when 'accompanist' then 6 else 9 end $$;
+
+-- 출석 체크 대상 파트인지(지휘자·반주자는 제외). 통계 쿼리 안에 펼쳐지도록 set 절 없이 둠
+create or replace function gloria.takes_attendance(p_part text)
+returns boolean language sql immutable
+as $$ select p_part in ('soprano', 'alto', 'tenor', 'bass') $$;
 
 create or replace function gloria.kind_order(k text)
 returns int language sql immutable
@@ -507,6 +519,8 @@ begin
     'today', gloria.today(),
     'name', (select m.name from gloria.sessions s join gloria.members m on m.id = s.member_id
               where s.token = p_token),
+    'part', (select m.part from gloria.sessions s join gloria.members m on m.id = s.member_id
+              where s.token = p_token),
     'is_member', exists (select 1 from gloria.sessions s where s.token = p_token and s.member_id is not null),
     'must_change', coalesce((select p.must_change from gloria.sessions s
                                join gloria.member_pins p on p.member_id = s.member_id
@@ -560,6 +574,7 @@ begin
   returning token into v_token;
 
   return json_build_object('ok', true, 'token', v_token, 'role', v_role, 'name', v_name,
+                           'part', (select m.part from gloria.members m where m.id = v_id),
                            'is_member', true, 'must_change', v_must);
 end $$;
 
@@ -591,6 +606,7 @@ begin
       from gloria.events e
       left join gloria.attendance a on a.event_id = e.id and a.member_id = me.id
      where not e.cancelled and e.event_date between v_from and v_to
+       and gloria.takes_attendance(me.part)
        and not gloria.on_hold(me.id, e.event_date)
   ), part_elig as (
     select a.present
@@ -599,6 +615,7 @@ begin
                            and (m.end_date is null or e.event_date <= m.end_date)
       left join gloria.attendance a on a.event_id = e.id and a.member_id = m.id
      where not e.cancelled and e.event_date between v_from and v_to
+       and gloria.takes_attendance(m.part)
        and not gloria.on_hold(m.id, e.event_date)
   )
   select json_build_object(
@@ -685,6 +702,7 @@ begin
                       left join gloria.attendance a on a.event_id = e.id and a.member_id = m.id
                      where m.start_date <= e.event_date
                        and (m.end_date is null or m.end_date >= e.event_date)
+                       and gloria.takes_attendance(m.part)
                        and not gloria.on_hold(m.id, e.event_date)
                        and (v_part is null or m.part = v_part)
                      group by m.part
@@ -724,6 +742,7 @@ begin
         left join gloria.attendance a on a.event_id = ev.id and a.member_id = m.id
        where m.start_date <= ev.event_date
          and (m.end_date is null or m.end_date >= ev.event_date)
+         and gloria.takes_attendance(m.part)
          and not gloria.on_hold(m.id, ev.event_date)
          and (v_part is null or m.part = v_part)
     ), '[]'::json));
@@ -768,6 +787,13 @@ begin
     end if;
 
     v_present := case jsonb_typeof(it -> 'present') when 'boolean' then (it ->> 'present')::boolean else null end;
+    if not gloria.takes_attendance(m.part) then
+      -- 파트를 지휘자·반주자로 바꾸기 전에 열어 둔 화면에서 온 기록은 저장하지 않음
+      if v_present then
+        raise exception 'NO_ATTENDANCE_PART';
+      end if;
+      continue;
+    end if;
     if gloria.on_hold(m.id, ev.event_date) then
       -- 홀드 등록 전에 열어 둔 화면에서 온 자동 결석은 조용히 건너뛰고, 출석은 알려 줌
       if v_present then
@@ -1012,6 +1038,7 @@ begin
       join ev on ev.event_date >= m.start_date and (m.end_date is null or ev.event_date <= m.end_date)
       left join gloria.attendance a on a.event_id = ev.id and a.member_id = m.id
      where (v_part is null or m.part = v_part)
+       and gloria.takes_attendance(m.part)
        and not gloria.on_hold(m.id, ev.event_date)
   )
   select json_build_object(
@@ -1180,7 +1207,8 @@ begin
     raise exception 'BAD_RANGE';
   end if;
   perform gloria.ensure_sundays(p_from, p_to);
-  select m.part into v_part from gloria.sessions s join gloria.members m on m.id = s.member_id
+  -- 지휘자·반주자는 '내 파트'가 없음(null) → 화면에서 모든 파트 음원을 보여 줌
+  select case when gloria.takes_attendance(m.part) then m.part end into v_part from gloria.sessions s join gloria.members m on m.id = s.member_id
    where s.token = p_token;
   if v_part is null and v_role in ('soprano', 'alto', 'tenor', 'bass') then
     v_part := v_role;
@@ -1265,6 +1293,7 @@ begin
     with mem as (
       select m.id, m.part from gloria.members m
        where (m.end_date is null or m.end_date >= p_from) and m.start_date <= p_to
+         and gloria.takes_attendance(m.part)   -- 지휘자·반주자는 1~2명이라 합계에 넣으면 개인이 드러날 수 있음
          and (v_part is null or m.part = v_part)
     ), logs as (
       select l.* from gloria.practice_logs l join mem on mem.id = l.member_id

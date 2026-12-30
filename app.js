@@ -7,7 +7,11 @@
 (() => {
   const CFG = window.GLORIA_CONFIG || {};
   const PARTS = [['soprano', '소프라노'], ['alto', '알토'], ['tenor', '테너'], ['bass', '베이스']];
-  const PART_NAME = Object.fromEntries(PARTS);
+  // 파트가 없는 분들: 등록·로그인·연습곡은 되고, 출석 체크와 통계에서는 빠짐
+  const NO_ATTEND = [['conductor', '지휘자'], ['accompanist', '반주자']];
+  const ALL_PARTS = [...PARTS, ...NO_ATTEND];
+  const PART_NAME = Object.fromEntries(ALL_PARTS);
+  const takesAttendance = (part) => !NO_ATTEND.some(([k]) => k === part);
   const ROLE_NAME = { ...PART_NAME, admin: '관리자' };
   // 임원 지정용 이름
   const STAFF_ROLE_NAME = {
@@ -18,6 +22,8 @@
     '알토': 'alto', a: 'alto', alto: 'alto',
     '테너': 'tenor', t: 'tenor', tenor: 'tenor',
     '베이스': 'bass', b: 'bass', bass: 'bass',
+    '지휘자': 'conductor', '지휘': 'conductor', conductor: 'conductor',
+    '반주자': 'accompanist', '반주': 'accompanist', accompanist: 'accompanist',
   };
   const SPECIAL_PRESETS = ['새벽예배', '금요예배', '성탄예배', '송구영신예배', '부흥회', '특별연습'];
   const WEEK = ['일', '월', '화', '수', '목', '금', '토'];
@@ -31,6 +37,7 @@
     FUTURE_EVENT: '아직 진행되지 않은 일정입니다.',
     NOT_ACTIVE_MEMBER: '이 일정 날짜에 활동 중인 대원이 아닙니다.',
     MEMBER_ON_HOLD: '이 날짜에 홀드 중인 대원입니다. 다시 나오셨다면 관리자가 대원 탭에서 복귀 처리를 해 주세요.',
+    NO_ATTENDANCE_PART: '지휘자·반주자는 출석 체크 대상이 아닙니다. 화면을 새로 열어 주세요.',
     HOLD_OVERLAP: '이미 등록된 홀드 기간과 겹칩니다. 기존 홀드를 수정해 주세요.',
     BAD_HOLD_DATES: '복귀일은 홀드 시작일보다 뒤여야 합니다.',
     NO_HOLD: '홀드 기록을 찾을 수 없습니다.',
@@ -87,6 +94,7 @@
     name: null,
     mustChange: false,   // 관리자가 정해 준 PIN → 바꾸기 전에는 [내 정보]만 사용
     isMember: false,     // 개인 PIN 로그인(대원·임원)이면 true → [내 출석]·[내 정보] 사용
+    selfPart: null,      // 본인 파트(지휘자·반주자면 [내 출석]을 숨김)
     proxyParts: [],      // 오늘 대리 체크를 맡은 파트
     proxyEvents: [],
     proxyPart: null,
@@ -178,6 +186,7 @@
     if (!msg) return '요청을 처리하지 못했습니다.';
     if (ERR[msg]) return ERR[msg];
     if (msg.includes('members_dates_chk')) return '탈퇴일은 시작일과 같거나 이후여야 합니다.';
+    if (msg.includes('members_part_check')) return '지휘자·반주자를 등록하려면 서버 업데이트가 필요합니다. (Supabase에서 새 schema.sql 실행 필요) 한 명도 등록되지 않았습니다.';
     if (msg.includes('check constraint')) return '입력값을 확인해 주세요. (이름 1~30자, 제목 1~40자, 메모 200자 이내)';
     if (msg.includes('invalid input syntax for type date') || msg.includes('date/time field value')) return '날짜 형식이 올바르지 않습니다. (예: 2026-03-01)';
     if (msg.includes('null value')) return '필수 항목을 입력해 주세요.';
@@ -241,9 +250,8 @@
       }, label)));
   }
 
-  function partChips(current, onPick, withAll = true) {
-    const items = withAll ? [[null, '전체'], ...PARTS] : PARTS;
-    return chips(items, current, onPick);
+  function partChips(current, onPick, parts = PARTS) {
+    return chips([[null, '전체'], ...parts], current, onPick);
   }
 
   function openSheet(title, body) {
@@ -290,16 +298,18 @@
     members: { label: '대원', ico: '👥', render: renderMembers, roles: ['admin'] },
     schedule: { label: '일정', ico: '📅', render: renderSchedule, roles: ['admin'] },
     settings: { label: '설정', ico: '⚙', render: renderSettings, roles: ['admin'] },
-    mine: { label: '내 출석', ico: '🙋', render: renderMine, self: true },
+    mine: { label: '내 출석', ico: '🙋', render: renderMine, self: true, attend: true },
     account: { label: '내 정보', ico: '🔑', render: renderAccount, self: true },
   };
   const isStaff = () => STAFF.includes(S.role);
   const canSee = (t) => !!t
     && (t.any ? true : t.proxy ? S.isMember && S.proxyParts.length > 0 : t.self ? S.isMember : t.roles.includes(S.role))
+    && (!t.attend || takesAttendance(S.selfPart))
     && (!S.mustChange || t === TABS.account);
   // 임원은 탭이 많아지므로 [내 정보]를 탭바에서 빼고 [내 출석] 화면의 버튼·이름표로 들어감
-  const inTabbar = (key, t) => canSee(t) && !(key === 'account' && isStaff() && !S.mustChange);
-  const homeTab = () => (S.mustChange ? 'account' : isStaff() ? 'check' : S.proxyParts.length ? 'proxy' : 'mine');
+  // (지휘자·반주자는 [내 출석]이 없으므로 그 자리에 [내 정보]를 둠)
+  const inTabbar = (key, t) => canSee(t) && !(key === 'account' && isStaff() && canSee(TABS.mine));
+  const homeTab = () => (S.mustChange ? 'account' : isStaff() ? 'check' : S.proxyParts.length ? 'proxy' : canSee(TABS.mine) ? 'mine' : 'songs');
   // 대리인: 오늘 맡은 파트 확인 (개인 로그인만)
   async function loadProxy() {
     if (!S.isMember || S.mustChange || !S.token) { S.proxyParts = []; S.proxyEvents = []; return; }
@@ -380,10 +390,10 @@
     });
     const enter = (r, extra = {}) => {
       S.token = r.token; S.role = r.role; S.name = r.name || null; S.mustChange = !!r.must_change;
-      S.isMember = !!r.is_member;
+      S.isMember = !!r.is_member; S.selfPart = r.part || null; S.myInfo = null;
       S.proxyParts = []; S.proxyEvents = [];
       S.part = null; S.eventId = null; S.statPart = null;
-      store({ token: r.token, role: r.role, name: S.name, mustChange: S.mustChange, isMember: S.isMember, ...extra });
+      store({ token: r.token, role: r.role, name: S.name, mustChange: S.mustChange, isMember: S.isMember, part: S.selfPart, ...extra });
       loadProxy().then(() => {
         S.tab = homeTab();
         renderShell();
@@ -426,7 +436,7 @@
       const t = S.token;
       api('gloria_logout', { p_token: t }, { silent: true }).catch(() => {});
     }
-    S.token = null; S.role = null; S.name = null; S.mustChange = false; S.isMember = false;
+    S.token = null; S.role = null; S.name = null; S.mustChange = false; S.isMember = false; S.selfPart = null; S.myInfo = null;
     S.proxyParts = []; S.proxyEvents = []; S.proxyPart = null; S.draft.clear(); S.roster = null;
     autoReset();
     store(null);
@@ -1024,8 +1034,8 @@
           h('div', { class: 'song-links' },
             x.url_all ? ytButton('악보·음원 보기', x.url_all, true, songTitle(x), { eventId: e.id, part: 'all' }) : null,
             mine ? ytButton(`내 파트(${PART_NAME[myPart]})`, mine, !x.url_all, songTitle(x), { eventId: e.id, part: myPart }) : null,
-            // 대원은 내 파트만, 관리자는 모든 파트 음원 버튼
-            isAdmin ? partUrls.filter(([k]) => k !== myPart).map(([k, u]) => ytButton(PART_NAME[k], u, false, songTitle(x), { eventId: e.id, part: k })) : null));
+            // 대원은 내 파트만, 관리자·지휘자·반주자는 모든 파트 음원 버튼
+            isAdmin || !takesAttendance(S.selfPart) ? partUrls.filter(([k]) => k !== myPart).map(([k, u]) => ytButton(PART_NAME[k], u, false, songTitle(x), { eventId: e.id, part: k })) : null));
       }) : h('div', { class: 'muted small' }, '아직 연습곡이 없습니다.')));
 
     view(h('h1', null, '연습곡'),
@@ -1039,7 +1049,8 @@
           h('span', null, '이번 달 내 연습'), h('b', null, `${mp.clicks}회`), h('b', null, fmtDur(mp.open_seconds))) : null),
       cards.length ? cards : h('div', { class: 'card empty' }, S.songPast ? '지난 연습곡이 없습니다.' : '다가오는 일정에 등록된 연습곡이 없습니다.'),
       !isAdmin ? h('p', { class: 'muted small' }, '▶ 버튼을 누르면 앱 안에 유튜브 화면이 떠서 악보를 보며 연습할 수 있습니다. 연습곡은 지휘자·총무가 등록합니다.') : null,
-      S.isMember ? h('p', { class: 'muted small' }, '앱 안에서 영상을 연 횟수와 시간이 저장됩니다. 개인별 기록은 본인만 볼 수 있고, 모두에게는 이름 없는 파트·전체 통계로만 보입니다.') : null);
+      S.isMember ? h('p', { class: 'muted small' }, '앱 안에서 영상을 연 횟수와 시간이 저장됩니다. 개인별 기록은 본인만 볼 수 있고, ' + (takesAttendance(S.selfPart)
+        ? '모두에게는 이름 없는 파트·전체 통계로만 보입니다.' : '지휘자·반주자의 기록은 통계에 들어가지 않습니다.')) : null);
   }
 
   // 일정의 연습곡 편집: 곡마다 [찬송가 | 사용 중인 곡집] 선택, 찬송가면 장수 + 비고 버튼(기타 = 직접 입력)
@@ -1333,12 +1344,14 @@
     const list = all.filter((m) => (!S.memberPart || m.part === S.memberPart)
       && (S.memberShowEnded || isActive(m))
       && (!q || m.name.includes(q)));
-    const attending = (m) => isActive(m) && !holdNow(m);
+    const attending = (m) => isActive(m) && takesAttendance(m.part) && !holdNow(m);
     const activeCount = all.filter(attending).length;
-    const holdCount = all.filter((m) => isActive(m) && holdNow(m)).length;
+    const holdCount = all.filter((m) => isActive(m) && takesAttendance(m.part) && holdNow(m)).length;
     const noPinCount = all.filter((m) => isActive(m) && !m.has_pin).length;
 
     const counts = PARTS.map(([k, l]) => `${l} ${all.filter((m) => m.part === k && attending(m)).length}`).join(' · ');
+    const extras = NO_ATTEND.map(([k, l]) => [l, all.filter((m) => m.part === k && isActive(m)).length])
+      .filter(([, n]) => n).map(([l, n]) => `${l} ${n}명`).join(' · ');
 
     const search = h('input', {
       type: 'text', placeholder: '이름 검색', value: S.memberQuery, 'aria-label': '이름 검색',
@@ -1347,7 +1360,8 @@
 
     view(h('h1', null, '대원 관리'),
       h('div', { class: 'card' },
-        h('div', { class: 'muted small', style: 'margin-bottom:8px' }, `활동 중 ${activeCount}명 — ${counts}` + (holdCount ? ` · 홀드 중 ${holdCount}명` : '')),
+        h('div', { class: 'muted small', style: 'margin-bottom:8px' }, `활동 중 ${activeCount}명 — ${counts}` + (holdCount ? ` · 홀드 중 ${holdCount}명` : ''),
+          extras ? h('div', null, `${extras} (출석 체크 없음)`) : null),
         h('div', { class: 'btn-row', style: 'margin-bottom:10px' },
           h('button', { type: 'button', class: 'btn primary', onclick: () => memberForm(null) }, '+ 대원 추가'),
           h('button', { type: 'button', class: 'btn', onclick: importForm }, '일괄 등록')),
@@ -1359,7 +1373,7 @@
           type: 'button', class: 'btn block', style: 'margin-bottom:10px', disabled: noPinCount === 0,
           onclick: () => issuePins(null, `PIN이 없는 활동 중 대원 ${noPinCount}명에게 개인 PIN을 발급할까요?`),
         }, noPinCount ? `🔑 개인 PIN 일괄 발급 (미발급 ${noPinCount}명)` : '🔑 모든 대원에게 개인 PIN이 있습니다'),
-        partChips(S.memberPart, (p) => { S.memberPart = p; renderMembers(); }),
+        partChips(S.memberPart, (p) => { S.memberPart = p; renderMembers(); }, ALL_PARTS),
         h('div', { style: 'display:flex;gap:8px;align-items:center' }, search,
           h('label', { class: 'small', style: 'flex:none;display:flex;gap:4px;align-items:center' },
             h('input', { type: 'checkbox', checked: S.memberShowEnded, onchange: (e) => { S.memberShowEnded = e.target.checked; renderMembers(); } }), '탈퇴자 포함'))),
@@ -1368,13 +1382,13 @@
           h('div', { class: 'list-main' },
             h('div', { class: 't' }, m.name, h('span', { class: 'tag part' }, PART_NAME[m.part]),
               !isActive(m) ? h('span', { class: 'tag ended' }, '탈퇴') : null,
-              isActive(m) && holdNow(m) ? h('span', { class: 'tag hold' }, '홀드 중')
-                : isActive(m) && holdNext(m) ? h('span', { class: 'tag' }, '홀드 예정') : null,
+              isActive(m) && takesAttendance(m.part) && holdNow(m) ? h('span', { class: 'tag hold' }, '홀드 중')
+                : isActive(m) && takesAttendance(m.part) && holdNext(m) ? h('span', { class: 'tag' }, '홀드 예정') : null,
               isActive(m) && !m.has_pin ? h('span', { class: 'tag special' }, 'PIN 미발급') : null,
               isActive(m) && m.must_change ? h('span', { class: 'tag' }, 'PIN 변경 전') : null,
               m.staff_role ? h('span', { class: 'tag ok' }, m.staff_role === 'admin' ? '관리자' : `${PART_NAME[m.staff_role]} 파트장`) : null),
             h('div', { class: 's' }, `시작 ${m.start_date}` + (m.end_date ? ` · 탈퇴 ${m.end_date}` : '') + (m.memo ? ` · ${m.memo}` : '')),
-            isActive(m) && (holdNow(m) || holdNext(m)) ? h('div', { class: 's' }, `홀드 ${holdText(holdNow(m) || holdNext(m))}`) : null),
+            isActive(m) && takesAttendance(m.part) && (holdNow(m) || holdNext(m)) ? h('div', { class: 's' }, `홀드 ${holdText(holdNow(m) || holdNext(m))}`) : null),
           h('span', { class: 'muted', 'aria-hidden': 'true' }, '›'))),
         !list.length ? h('div', { class: 'empty' }, all.length ? '조건에 맞는 대원이 없습니다.' : '등록된 대원이 없습니다. [+ 대원 추가] 또는 [일괄 등록]으로 시작하세요.') : null));
   }
@@ -1382,7 +1396,7 @@
   function memberForm(m) {
     const isNew = !m;
     const name = h('input', { type: 'text', value: m ? m.name : '', maxlength: '30', required: true, autocomplete: 'off' });
-    const part = h('select', null, PARTS.map(([k, l]) => h('option', { value: k, selected: m ? m.part === k : S.memberPart === k }, l)));
+    const part = h('select', null, ALL_PARTS.map(([k, l]) => h('option', { value: k, selected: m ? m.part === k : S.memberPart === k }, l)));
     const start = h('input', { type: 'date', value: m ? m.start_date : today(), required: true });
     const end = h('input', { type: 'date', value: m && m.end_date ? m.end_date : '' });
     const memo = h('input', { type: 'text', value: m && m.memo ? m.memo : '', maxlength: '200', placeholder: '선택 사항' });
@@ -1424,7 +1438,8 @@
     };
     close = openSheet(isNew ? '대원 추가' : '대원 정보 수정', h('form', { onsubmit: save },
       h('label', { class: 'field' }, h('span', null, '이름'), name),
-      h('label', { class: 'field' }, h('span', null, '파트'), part),
+      h('label', { class: 'field' }, h('span', null, '파트 (지휘자·반주자 포함)'), part),
+      h('p', { class: 'muted small' }, '지휘자·반주자는 출석 체크와 통계에서 빠지고, 로그인해서 연습곡은 볼 수 있습니다.'),
       h('div', { class: 'row-2' },
         h('label', { class: 'field' }, h('span', null, '시작일'), start),
         h('label', { class: 'field' }, h('span', null, '탈퇴일 (활동 중이면 비움)'), end)),
@@ -1432,7 +1447,7 @@
       h('label', { class: 'field' }, h('span', null, '임원 지정'), staffRole),
       h('p', { class: 'muted small' }, '임원으로 지정하면 이 대원이 개인 PIN으로 로그인했을 때 해당 화면(파트장: 자기 파트 출석체크·통계 / 관리자: 전체 관리)이 열립니다. 바꾸면 로그인된 기기에도 바로 반영됩니다.'),
       h('p', { class: 'muted small' }, '시작일 이전과 탈퇴일 이후의 일정은 출석 명단과 통계에서 자동으로 제외됩니다.'),
-      !isNew && m.holds ? h('div', { class: 'card', style: 'margin:4px 0 14px' },
+      !isNew && m.holds && takesAttendance(m.part) ? h('div', { class: 'card', style: 'margin:4px 0 14px' },
         h('div', { class: 'card-title' },
           h('b', null, '홀드 (장기 휴식)'),
           h('span', { class: 'muted small' }, holdNow(m) ? '홀드 중' : holdNext(m) ? '홀드 예정' : '없음')),
@@ -1610,7 +1625,7 @@
   }
 
   function importForm() {
-    const ta = h('textarea', { placeholder: '홍길동, 테너, 2026-01-04, 1234\n김영희, 소프라노, , 5678\n이철수, B, 2025-09-07' });
+    const ta = h('textarea', { placeholder: '홍길동, 테너, 2026-01-04, 1234\n김영희, 소프라노, , 5678\n이철수, B, 2025-09-07\n박지휘, 지휘자\n최반주, 반주자' });
     const preview = h('div', { class: 'muted small', style: 'margin:8px 0' });
     const parse = () => {
       const rows = []; const errors = [];
@@ -1619,7 +1634,7 @@
         const cols = line.split(/[,\t]/).map((c) => c.trim());
         const [nm, pt, sd, pn] = cols;
         const p = PART_ALIAS[(pt || '').toLowerCase()];
-        if (!nm || !p) { errors.push(`${i + 1}번째 줄: "${line.trim()}" — 이름과 파트(소프라노/알토/테너/베이스)를 확인하세요.`); return; }
+        if (!nm || !p) { errors.push(`${i + 1}번째 줄: "${line.trim()}" — 이름과 파트(소프라노/알토/테너/베이스/지휘자/반주자)를 확인하세요.`); return; }
         if (sd && !/^\d{4}-\d{2}-\d{2}$/.test(sd)) { errors.push(`${i + 1}번째 줄: 시작일은 2026-01-04 형식으로 입력하세요.`); return; }
         if (pn && !/^[0-9]{4,8}$/.test(pn)) { errors.push(`${i + 1}번째 줄: 초기 PIN은 숫자 4~8자리로 입력하세요.`); return; }
         rows.push({ name: nm, part: p, start_date: sd || today(), ...(pn ? { pin: pn } : {}) });
@@ -1650,7 +1665,7 @@
         h('p', { class: 'muted small' }, '대원 등록은 되었고 PIN만 빠졌습니다. [초기 PIN 일괄 입력]에서 다른 숫자로 다시 지정하세요.')));
     };
     close = openSheet('대원 일괄 등록', h('div', null,
-      h('p', { class: 'small muted' }, '한 줄에 한 명씩 "이름, 파트, 시작일, 초기 PIN" 순서로 입력하세요. 시작일을 비우면 오늘 날짜, 초기 PIN(예: 휴대폰 뒷 4자리)은 비워도 됩니다. 엑셀에서 열을 복사해 붙여넣어도 됩니다. 휴대폰 번호는 저장되지 않습니다.'),
+      h('p', { class: 'small muted' }, '한 줄에 한 명씩 "이름, 파트, 시작일, 초기 PIN" 순서로 입력하세요. 파트가 없는 분은 파트 자리에 "지휘자" 또는 "반주자"라고 쓰세요. 시작일을 비우면 오늘 날짜, 초기 PIN(예: 휴대폰 뒷 4자리)은 비워도 됩니다. 엑셀에서 열을 복사해 붙여넣어도 됩니다. 휴대폰 번호는 저장되지 않습니다.'),
       ta, preview,
       h('button', { type: 'button', class: 'btn primary block', onclick: submit }, '등록')));
     update();
@@ -1893,10 +1908,10 @@
     const info = S.myInfo;
     view(h('h1', null, forced ? '새 PIN 정하기' : '내 정보'),
       forced ? h('div', { class: 'notice warn' },
-        '처음 받은 PIN(휴대폰 뒷 4자리 등)은 다른 사람이 짐작하기 쉽습니다. 나만 아는 새 PIN으로 바꾸면 출석 현황을 볼 수 있습니다.') : null,
+        '처음 받은 PIN(휴대폰 뒷 4자리 등)은 다른 사람이 짐작하기 쉽습니다. 나만 아는 새 PIN으로 바꾸면 ' + (takesAttendance(S.selfPart) ? '출석 현황을' : '연습곡을') + ' 볼 수 있습니다.') : null,
       h('div', { class: 'card' },
         h('div', { class: 't', style: 'font-weight:700;font-size:18px' }, S.name || '',
-          info ? h('span', { class: 'tag part' }, PART_NAME[info.part]) : null),
+          PART_NAME[S.selfPart || (info && info.part)] ? h('span', { class: 'tag part' }, PART_NAME[S.selfPart || info.part]) : null),
         info ? h('div', { class: 'muted small' }, `시작일 ${info.start_date}` + (info.end_date ? ` · 탈퇴일 ${info.end_date}` : '')) : null),
       h('form', { class: 'card', onsubmit: save },
         h('h2', null, '개인 PIN 변경'),
@@ -1929,14 +1944,16 @@
     if (saved && saved.token && CFG.SUPABASE_URL) {
       S.token = saved.token; S.role = saved.role; S.name = saved.name || null; S.mustChange = !!saved.mustChange;
       S.isMember = !!saved.isMember || saved.role === 'member';
+      S.selfPart = saved.part || null;
       S.tab = homeTab();
       renderShell();
       // 토큰이 만료됐으면 api()가 자동으로 로그아웃 처리. 네트워크 오류일 때는 로그인 유지.
       const me = await run(() => api('gloria_me', { p_token: S.token }));
       if (me && S.token) {
         S.role = me.role; S.name = me.name || null; S.isMember = !!me.is_member || me.role === 'member';
+        S.selfPart = me.part || null;
         setMustChange(me.must_change);
-        const sv = restore(); if (sv) store({ ...sv, role: me.role, isMember: S.isMember });
+        const sv = restore(); if (sv) store({ ...sv, role: me.role, isMember: S.isMember, part: S.selfPart });
         await loadProxy();
         S.tab = homeTab();
       }

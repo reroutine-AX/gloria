@@ -93,6 +93,7 @@
     // 대원 개인
     name: null,
     mustChange: false,   // 관리자가 정해 준 PIN → 바꾸기 전에는 [내 정보]만 사용
+    canKeepPin: false,   // 서버가 [지금 PIN 그대로 사용하기]를 지원하면 true (schema.sql 실행 전에는 버튼을 숨김)
     isMember: false,     // 개인 PIN 로그인(대원·임원)이면 true → [내 출석]·[내 정보] 사용
     selfPart: null,      // 본인 파트(지휘자·반주자면 [내 출석]을 숨김)
     proxyParts: [],      // 오늘 대리 체크를 맡은 파트
@@ -389,7 +390,7 @@
       type: 'text', autocomplete: 'username', maxlength: '30', placeholder: '예: 홍길동', 'aria-label': '이름',
     });
     const enter = (r, extra = {}) => {
-      S.token = r.token; S.role = r.role; S.name = r.name || null; S.mustChange = !!r.must_change;
+      S.token = r.token; S.role = r.role; S.name = r.name || null; S.mustChange = !!r.must_change; S.canKeepPin = !!r.can_keep_pin;
       S.isMember = !!r.is_member; S.selfPart = r.part || null; S.myInfo = null;
       S.proxyParts = []; S.proxyEvents = [];
       S.part = null; S.eventId = null; S.statPart = null;
@@ -425,7 +426,7 @@
         h('button', { type: 'submit', class: 'btn primary block' }, '로그인')),
       h('p', { class: 'muted small center' },
         emergency ? '처음 설정할 때나 개인 PIN을 잊었을 때만 씁니다. 평소에는 관리자도 이름과 개인 PIN으로 로그인하세요.'
-                  : '대원·파트장·임원 모두 이름과 개인 PIN으로 로그인합니다. 처음 PIN은 휴대폰 번호 뒷 4자리 등 안내받은 번호이며, 첫 로그인 때 새 PIN으로 바꿉니다.'),
+                  : '대원·파트장·임원 모두 이름과 개인 PIN으로 로그인합니다. 처음 PIN은 휴대폰 번호 뒷 4자리 등 안내받은 번호이며, 첫 로그인 때 새 PIN으로 바꾸거나 그대로 쓸 수 있습니다.'),
       h('div', { class: 'center' },
         h('button', { type: 'button', class: 'login-alt', onclick: () => renderLogin(!emergency) },
           emergency ? '← 개인 PIN으로 로그인' : '비상용 관리자 로그인'))));
@@ -436,7 +437,7 @@
       const t = S.token;
       api('gloria_logout', { p_token: t }, { silent: true }).catch(() => {});
     }
-    S.token = null; S.role = null; S.name = null; S.mustChange = false; S.isMember = false; S.selfPart = null; S.myInfo = null;
+    S.token = null; S.role = null; S.name = null; S.mustChange = false; S.canKeepPin = false; S.isMember = false; S.selfPart = null; S.myInfo = null;
     S.proxyParts = []; S.proxyEvents = []; S.proxyPart = null; S.draft.clear(); S.roster = null;
     autoReset();
     store(null);
@@ -1467,7 +1468,7 @@
       !isNew ? h('div', { class: 'card', style: 'margin:4px 0 14px' },
         h('div', { class: 'card-title' },
           h('b', null, '개인 PIN'),
-          h('span', { class: 'muted small' }, !m.has_pin ? '미발급' : m.must_change ? '발급됨 · 대원이 아직 안 바꿈' : '발급됨 · 대원이 변경함')),
+          h('span', { class: 'muted small' }, !m.has_pin ? '미발급' : m.must_change ? '발급됨 · 대원이 아직 안 바꿈' : m.kept_pin ? '발급됨 · 처음 PIN 그대로 사용' : '발급됨 · 대원이 변경함')),
         h('div', { style: 'display:flex;gap:8px;margin-bottom:8px' },
           initPin,
           h('button', { type: 'button', class: 'btn', style: 'flex:none', onclick: setInit }, '초기 PIN 지정')),
@@ -1594,7 +1595,7 @@
         return h('div', { class: 'list-item' },
           h('div', { class: 'list-main' },
             h('div', { class: 't' }, m.name, h('span', { class: 'tag part' }, PART_NAME[m.part]),
-              m.has_pin ? h('span', { class: 'tag' }, m.must_change ? 'PIN 변경 전' : 'PIN 변경함') : null)),
+              m.has_pin ? h('span', { class: 'tag' }, m.must_change ? 'PIN 변경 전' : m.kept_pin ? '처음 PIN 사용' : 'PIN 변경함') : null)),
           inputs.get(m.id));
       }), rows.length ? '' : h('div', { class: 'empty' }, '대상 대원이 없습니다.'));
     };
@@ -1908,22 +1909,34 @@
       if (!ok) return;
       cur.value = ''; n1.value = ''; n2.value = '';
       toast('PIN을 변경했습니다. 다음 로그인부터 새 PIN을 쓰세요.');
-      if (forced) {
-        setMustChange(false);
-        const me = await run(() => api('gloria_me', { p_token: S.token }));
-        if (me) { S.role = me.role; const sv = restore(); if (sv) store({ ...sv, role: me.role }); }
-        await loadProxy();
-        S.tab = homeTab(); renderShell(); render();
-      }
+      if (forced) await openApp();
     };
+    // 첫 로그인 절차를 마치고 원래 화면 열기
+    const openApp = async () => {
+      setMustChange(false); S.canKeepPin = false;
+      const me = await run(() => api('gloria_me', { p_token: S.token }));
+      if (me) { S.role = me.role; const sv = restore(); if (sv) store({ ...sv, role: me.role }); }
+      await loadProxy();
+      S.tab = homeTab(); renderShell(); render();
+    };
+    const keep = async () => {
+      const ok = await run(() => api('gloria_my_keep_pin', { p_token: S.token }).then(() => true));
+      if (!ok) return;
+      toast('지금 PIN을 그대로 씁니다. [내 정보]에서 언제든 바꿀 수 있습니다.');
+      await openApp();
+    };
+    const canKeep = forced && S.canKeepPin;
     const info = S.myInfo;
     view(h('h1', null, forced ? '새 PIN 정하기' : '내 정보'),
       forced ? h('div', { class: 'notice warn' },
-        '처음 받은 PIN(휴대폰 뒷 4자리 등)은 다른 사람이 짐작하기 쉽습니다. 나만 아는 새 PIN으로 바꾸면 ' + (takesAttendance(S.selfPart) ? '출석 현황을' : '연습곡을') + ' 볼 수 있습니다.') : null,
+        '처음 받은 PIN(휴대폰 뒷 4자리 등)은 다른 사람이 짐작하기 쉬우니 나만 아는 새 PIN을 권합니다. '
+          + (canKeep ? '바꾸지 않고 지금 PIN을 그대로 써도 됩니다.'
+            : '새 PIN으로 바꾸면 ' + (takesAttendance(S.selfPart) ? '출석 현황을' : '연습곡을') + ' 볼 수 있습니다.')) : null,
       h('div', { class: 'card' },
         h('div', { class: 't', style: 'font-weight:700;font-size:18px' }, S.name || '',
           PART_NAME[S.selfPart || (info && info.part)] ? h('span', { class: 'tag part' }, PART_NAME[S.selfPart || info.part]) : null),
         info ? h('div', { class: 'muted small' }, `시작일 ${info.start_date}` + (info.end_date ? ` · 탈퇴일 ${info.end_date}` : '')) : null),
+      canKeep ? h('button', { type: 'button', class: 'btn block', style: 'margin:0 0 12px', onclick: keep }, '지금 PIN 그대로 사용하기') : null,
       h('form', { class: 'card', onsubmit: save },
         h('h2', null, '개인 PIN 변경'),
         h('label', { class: 'field' }, h('span', null, forced ? '처음 받은 PIN' : '현재 PIN'), cur),
@@ -1963,7 +1976,7 @@
       if (me && S.token) {
         S.role = me.role; S.name = me.name || null; S.isMember = !!me.is_member || me.role === 'member';
         S.selfPart = me.part || null;
-        setMustChange(me.must_change);
+        setMustChange(me.must_change); S.canKeepPin = !!me.can_keep_pin;
         const sv = restore(); if (sv) store({ ...sv, role: me.role, isMember: S.isMember, part: S.selfPart });
         await loadProxy();
         S.tab = homeTab();

@@ -112,9 +112,12 @@ create table if not exists gloria.member_pins (
   pin_hash   text not null,
   updated_at timestamptz not null default now()
 );
--- 관리자가 정해 준 PIN(초기 PIN·발급 PIN)이면 true → 첫 로그인 때 본인이 바꿔야 함
+-- 관리자가 정해 준 PIN(초기 PIN·발급 PIN)이면 true → 첫 로그인 때 본인이 바꾸거나 그대로 쓰기를 고름
 alter table gloria.member_pins
   add column if not exists must_change boolean not null default false;
+-- 본인이 "지금 PIN 그대로 사용하기"를 고르면 true (대원 관리 화면에 '처음 PIN 사용'으로 표시)
+alter table gloria.member_pins
+  add column if not exists kept_initial boolean not null default false;
 
 -- 임원 지정: 개인 PIN으로 로그인하면 이 역할(파트장/관리자) 화면이 열림. null = 일반 대원
 alter table gloria.members
@@ -473,7 +476,8 @@ begin
   insert into gloria.member_pins (member_id, pin_hash, updated_at, must_change)
   values (p_member_id, extensions.crypt(p_pin, extensions.gen_salt('bf', 8)), now(), p_must_change)
   on conflict (member_id) do update
-    set pin_hash = excluded.pin_hash, updated_at = now(), must_change = excluded.must_change;
+    set pin_hash = excluded.pin_hash, updated_at = now(), must_change = excluded.must_change,
+        kept_initial = false;
   delete from gloria.sessions
    where member_id = p_member_id and (p_keep_token is null or token <> p_keep_token);
 end $$;
@@ -535,7 +539,8 @@ begin
     'is_member', exists (select 1 from gloria.sessions s where s.token = p_token and s.member_id is not null),
     'must_change', coalesce((select p.must_change from gloria.sessions s
                                join gloria.member_pins p on p.member_id = s.member_id
-                              where s.token = p_token), false));
+                              where s.token = p_token), false),
+    'can_keep_pin', true);   -- 화면이 [지금 PIN 그대로 사용하기] 버튼을 보여도 되는 서버라는 표시
 end $$;
 
 -- ===== 대원 개인용 =====
@@ -586,7 +591,8 @@ begin
 
   return json_build_object('ok', true, 'token', v_token, 'role', v_role, 'name', v_name,
                            'part', (select m.part from gloria.members m where m.id = v_id),
-                           'is_member', true, 'must_change', v_must);
+                           'is_member', true, 'must_change', v_must,
+                           'can_keep_pin', true);
 end $$;
 
 -- 본인 출석 현황. 기록이 없으면 결석 (시작일 이전·탈퇴일 이후·홀드 기간·취소·미래 일정 제외) + 같은 파트 평균
@@ -681,6 +687,20 @@ begin
   end if;
   perform gloria.set_member_pin(v_id, p_new, p_token, false);
   -- 첫 변경이면 이제 임원 역할을 열어 줌
+  update gloria.sessions set role = gloria.member_session_role(v_id) where token = p_token;
+end $$;
+
+-- 처음 받은 PIN을 바꾸지 않고 그대로 사용 (대원·임원 모두 가능)
+create or replace function public.gloria_my_keep_pin(p_token uuid)
+returns void language plpgsql volatile security definer
+set search_path = gloria, pg_temp
+as $$
+declare
+  v_id bigint := gloria.auth_member(p_token);
+begin
+  update gloria.member_pins set must_change = false, kept_initial = true
+   where member_id = v_id and must_change;
+  -- 임원이면 이제 임원 역할을 열어 줌
   update gloria.sessions set role = gloria.member_session_role(v_id) where token = p_token;
 end $$;
 
@@ -1374,6 +1394,8 @@ begin
                                       'has_pin', exists (select 1 from gloria.member_pins p where p.member_id = m.id),
                                       'must_change', exists (select 1 from gloria.member_pins p
                                                               where p.member_id = m.id and p.must_change),
+                                      'kept_pin', exists (select 1 from gloria.member_pins p
+                                                           where p.member_id = m.id and p.kept_initial),
                                       'holds', coalesce((
                                         select json_agg(json_build_object('id', h.id, 'start_date', h.start_date,
                                                                           'return_date', h.return_date, 'reason', h.reason)
@@ -1424,7 +1446,7 @@ begin
 end $$;
 
 -- 초기 PIN 지정(예: 전화번호 뒷 4자리): p_items = [{"id":1,"pin":"1234"}, ...]
---  지정한 PIN은 첫 로그인 때 반드시 본인이 바꿔야 함. 전화번호 자체는 저장하지 않음
+--  지정한 PIN은 첫 로그인 때 본인이 바꾸거나 그대로 쓰기를 고름. 전화번호 자체는 저장하지 않음
 create or replace function public.gloria_member_pins_set(p_token uuid, p_items jsonb)
 returns json language plpgsql volatile security definer
 set search_path = gloria, pg_temp

@@ -447,8 +447,11 @@
   // ------------------------------------------------------------------
   // 출석 체크
   // ------------------------------------------------------------------
-  function eventLabel(e) {
-    let s = `${fmtDate(e.event_date)} ${e.title}`;
+  const eventLabel = (e) => `${fmtDate(e.event_date)} ${eventTitle(e)}`;
+
+  // 날짜를 뺀 일정 이름 + 입력 상태
+  function eventTitle(e) {
+    let s = e.title;
     if (e.cancelled) s += ' (취소)';
     const p = Object.values(e.parts || {});
     if (!e.cancelled && p.length && e.event_date <= today()) {
@@ -540,7 +543,13 @@
     const head = h('div', { class: 'card' },
       h('div', { class: 'event-head' },
         h('button', { type: 'button', class: 'icon-btn', 'aria-label': '이전 일정', disabled: idx >= S.events.length - 1, onclick: () => step(1) }, '‹'),
-        select,
+        // 보이는 것은 날짜·일정 이름이고, 그 위에 투명한 선택 칸을 덮어 어디를 눌러도 목록이 열림
+        h('div', { class: 'event-pick' },
+          h('div', { class: 'ep-text', 'aria-hidden': 'true' },
+            h('b', null, fmtDate(ev.event_date)),
+            h('span', null, eventTitle(ev))),
+          h('span', { class: 'ep-arrow', 'aria-hidden': 'true' }, '▼'),
+          select),
         h('button', { type: 'button', class: 'icon-btn', 'aria-label': '다음 일정', disabled: idx <= 0, onclick: () => step(-1) }, '›')),
       ev.memo ? h('div', { class: 'notice info' }, ev.memo) : null,
       ev.cancelled ? h('div', { class: 'notice bad' }, '취소된 일정입니다. 출석 통계에서 제외됩니다.') : null,

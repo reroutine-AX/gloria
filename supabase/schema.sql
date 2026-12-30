@@ -595,7 +595,8 @@ begin
                            'can_keep_pin', true);
 end $$;
 
--- 본인 출석 현황. 기록이 없으면 결석 (시작일 이전·탈퇴일 이후·홀드 기간·취소·미래 일정 제외) + 같은 파트 평균
+-- 본인 출석 현황. 기록이 없으면 결석 (시작일 이전·탈퇴일 이후·홀드 기간·취소·미래 일정 제외)
+-- + 같은 파트·전체 평균, 본인의 파트·전체 등수(다른 대원의 이름·기록은 내보내지 않음)
 create or replace function public.gloria_my_status(p_token uuid, p_from date, p_to date)
 returns json language plpgsql volatile security definer
 set search_path = gloria, pg_temp
@@ -626,16 +627,33 @@ begin
        and gloria.takes_attendance(me.part)
        and not gloria.on_hold(me.id, e.event_date)
        and gloria.counts_now(e.id, e.event_date, me.part)
-  ), part_elig as (
-    select coalesce(a.present, false) as present
+  ), all_elig as (
+    select m.id as member_id, m.part, m.end_date, coalesce(a.present, false) as present
       from gloria.events e
-      join gloria.members m on m.part = me.part and e.event_date >= m.start_date
+      join gloria.members m on e.event_date >= m.start_date
                            and (m.end_date is null or e.event_date <= m.end_date)
       left join gloria.attendance a on a.event_id = e.id and a.member_id = m.id
      where not e.cancelled and e.event_date between v_from and v_to
        and gloria.takes_attendance(m.part)
        and not gloria.on_hold(m.id, e.event_date)
        and gloria.counts_now(e.id, e.event_date, m.part)
+  ), rates as (
+    -- 등수 대상: 이 기간에 대상 일정이 있는 대원 (이미 탈퇴한 대원은 본인 외 제외)
+    select member_id, part,
+           count(*) filter (where present)::numeric / count(*) as rate
+      from all_elig
+     where end_date is null or end_date >= gloria.today() or member_id = me.id
+     group by member_id, part
+  ), ranks as (
+    -- 출석률이 같으면 같은 등수 (1, 2, 2, 4 …)
+    select member_id,
+           rank() over (partition by part order by rate desc) as part_rank,
+           count(*) over (partition by part) as part_count,
+           count(*) over (partition by part, rate) as part_same,
+           rank() over (order by rate desc) as all_rank,
+           count(*) over () as all_count,
+           count(*) over (partition by rate) as all_same
+      from rates
   )
   select json_build_object(
     'member', json_build_object('name', me.name, 'part', me.part,
@@ -653,7 +671,15 @@ begin
                   'absent', count(*) filter (where not present)) from mine),
     'part', (select json_build_object(
                'present', count(*) filter (where present),
-               'absent', count(*) filter (where not present)) from part_elig),
+               'absent', count(*) filter (where not present)) from all_elig where part = me.part),
+    'overall', (select json_build_object(
+                  'present', count(*) filter (where present),
+                  'absent', count(*) filter (where not present)) from all_elig),
+    -- 본인 등수만. 이 기간에 대상 일정이 없으면 null
+    'rank', (select json_build_object(
+               'part', part_rank, 'part_count', part_count, 'part_tied', part_same > 1,
+               'all', all_rank, 'all_count', all_count, 'all_tied', all_same > 1)
+               from ranks where member_id = me.id),
     'months', coalesce((
       select json_agg(row_to_json(t) order by t.month desc)
         from (select to_char(event_date, 'YYYY-MM') as month,

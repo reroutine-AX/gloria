@@ -316,6 +316,7 @@ tr.total td { font-weight: 700; }
 .rate.lo { color: var(--bad); }
 
 .big-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px; }
+.big-stats.two { grid-template-columns: repeat(2, 1fr); }
 .big-stats div { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px; text-align: center; }
 .big-stats b { display: block; font-size: 22px; }
 .big-stats span { font-size: 12px; color: var(--muted); }

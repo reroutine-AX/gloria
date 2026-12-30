@@ -1887,6 +1887,15 @@
       h('div', null, h('b', { style: 'color:var(--ok)' }, s.present), h('span', null, '출석')),
       h('div', null, h('b', { style: 'color:var(--bad)' }, s.absent), h('span', null, '결석')));
 
+    // 전체 평균·등수는 새 schema.sql 을 실행한 서버에서만 옴
+    const rankBox = (label, n, count, tied) => h('div', null,
+      h('span', null, label),
+      h('b', null, `${tied ? '공동 ' : ''}${n}등`),
+      h('span', null, `${count}명 중`));
+    const ranks = d.rank ? h('div', { class: 'big-stats two' },
+      rankBox(`${PART_NAME[m.part]} 파트 등수`, d.rank.part, d.rank.part_count, d.rank.part_tied),
+      rankBox('전체 등수', d.rank.all, d.rank.all_count, d.rank.all_tied)) : null;
+
     const compare = h('div', { class: 'card' },
       h('h2', null, '비교'),
       h('div', { class: 'person' },
@@ -1894,7 +1903,10 @@
         h('div', { class: 'bar' }, h('i', { style: `width:${r || 0}%` }))),
       h('div', { class: 'person' },
         h('div', { class: 'nm' }, `${PART_NAME[m.part]} 파트 평균`), rateEl(d.part.present, d.part.absent),
-        h('div', { class: 'bar' }, h('i', { style: `width:${pr || 0}%;background:var(--primary)` }))));
+        h('div', { class: 'bar' }, h('i', { style: `width:${pr || 0}%;background:var(--primary)` }))),
+      d.overall ? h('div', { class: 'person' },
+        h('div', { class: 'nm' }, '찬양대 전체 평균'), rateEl(d.overall.present, d.overall.absent),
+        h('div', { class: 'bar' }, h('i', { style: `width:${rateOf(d.overall.present, d.overall.absent) || 0}%;background:var(--muted)` }))) : null);
 
     const monthCard = d.months.length > 1 ? h('div', { class: 'card' }, h('h2', null, '월별'),
       h('div', { class: 'table-wrap' }, h('table', null,
@@ -1915,8 +1927,8 @@
     const holdNote = d.hold ? h('div', { class: 'notice info', style: 'margin:0 0 12px' },
       `지금은 홀드(쉬는 기간)입니다. ${holdText(d.hold)}. 이 기간은 출석률에서 빠지며, 연습곡은 그대로 볼 수 있습니다.`) : null;
 
-    view(h('h1', null, '내 출석 현황'), holdNote, head, big, compare, monthCard, list,
-      h('p', { class: 'muted small' }, '출석률 = 출석 ÷ (출석 + 결석). 취소된 일정과 아직 진행되지 않은 일정은 빠집니다. 기록이 잘못되었으면 파트장에게 알려 주세요.'),
+    view(h('h1', null, '내 출석 현황'), holdNote, head, big, ranks, compare, monthCard, list,
+      h('p', { class: 'muted small' }, '출석률 = 출석 ÷ (출석 + 결석). 취소된 일정과 아직 진행되지 않은 일정은 빠집니다. ' + (d.rank ? '등수는 고른 기간의 출석률 순서이고, 출석률이 같으면 같은 등수입니다. 내 등수는 나에게만 보입니다. ' : '') + '기록이 잘못되었으면 파트장에게 알려 주세요.'),
       isStaff() ? h('button', { type: 'button', class: 'btn block', onclick: () => go('account') }, '🔑 내 정보 · PIN 변경') : null);
   }
 

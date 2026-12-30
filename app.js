@@ -447,19 +447,19 @@
   // ------------------------------------------------------------------
   // 출석 체크
   // ------------------------------------------------------------------
-  const eventLabel = (e) => `${fmtDate(e.event_date)} ${eventTitle(e)}`;
+  const eventTitle = (e) => e.title + (e.cancelled ? ' (취소)' : '');
+  // 목록 한 줄: 날짜 + 일정 이름 + 입력 상태
+  const eventLabel = (e) => [`${fmtDate(e.event_date)} ${eventTitle(e)}`, inputStatus(e)].filter(Boolean).join(' · ');
 
-  // 날짜를 뺀 일정 이름 + 입력 상태
-  function eventTitle(e) {
-    let s = e.title;
-    if (e.cancelled) s += ' (취소)';
-    const p = Object.values(e.parts || {});
-    if (!e.cancelled && p.length && e.event_date <= today()) {
-      // 파트별로 출석 입력을 시작했는지
-      const done = p.filter((x) => x.checked > 0).length;
-      s += done === p.length ? ' ✓' : p.length === 1 ? ' · 입력 전' : ` · ${done}/${p.length}파트 입력`;
-    }
-    return s;
+  // 어느 파트가 출석 입력을 시작했는지: "소프라노 / 알토 입력"
+  function inputStatus(e) {
+    const p = e.parts || {};
+    const keys = PARTS.map(([k]) => k).filter((k) => p[k]);
+    if (e.cancelled || !keys.length || e.event_date > today()) return '';
+    const done = keys.filter((k) => p[k].checked > 0);
+    if (!done.length) return '입력 전';
+    if (done.length === keys.length) return keys.length === 1 ? '입력 ✓' : '모든 파트 입력 ✓';
+    return `${done.map((k) => PART_NAME[k]).join(' / ')} 입력`;
   }
 
   const isProxy = () => S.tab === 'proxy';
@@ -547,7 +547,8 @@
         h('div', { class: 'event-pick' },
           h('div', { class: 'ep-text', 'aria-hidden': 'true' },
             h('b', null, fmtDate(ev.event_date)),
-            h('span', null, eventTitle(ev))),
+            h('span', null, eventTitle(ev)),
+            inputStatus(ev) ? h('span', { class: 'ep-status' }, inputStatus(ev)) : null),
           h('span', { class: 'ep-arrow', 'aria-hidden': 'true' }, '▼'),
           select),
         h('button', { type: 'button', class: 'icon-btn', 'aria-label': '다음 일정', disabled: idx <= 0, onclick: () => step(-1) }, '›')),

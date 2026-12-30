@@ -64,5 +64,5 @@ docs/SETUP.md          설치·배포 안내
 ## 업데이트 방법
 
 - 화면/기능 수정: 파일 수정 후 `main` 에 커밋하면 GitHub Pages에 자동 반영
-  - 수정 후에는 `index.html` 의 `?v=1` 과 `sw.js` 의 `CACHE` 이름 숫자를 올리면 휴대폰에 새 버전이 빨리 반영됩니다.
+  - 수정 후에는 `index.html`·`app.js`·`manifest.webmanifest`·`sw.js` 의 `?v=` 숫자(아이콘 주소 포함)와 `sw.js` 의 `CACHE` 이름 숫자를 모두 올리면 휴대폰에 새 버전이 빨리 반영됩니다.
 - 서버 함수 수정: `supabase/schema.sql` 을 SQL Editor에서 다시 실행 (기존 데이터 유지)

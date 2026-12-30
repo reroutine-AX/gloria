@@ -1141,7 +1141,7 @@ end $$;
 
 -- ===== 연습곡 · 찬양곡집 =====
 
--- 유튜브 주소만 허용(다른 사이트·스크립트 링크 차단). 빈 값은 null
+-- 유튜브와 유빌라테 온라인연습실 주소만 허용(다른 사이트·스크립트 링크 차단). http는 https로 바꿈. 빈 값은 null
 create or replace function gloria.clean_url(p text)
 returns text language plpgsql immutable
 set search_path = gloria, pg_temp
@@ -1151,7 +1151,8 @@ begin
   if v is null then
     return null;
   end if;
-  if v !~* '^https://([a-z0-9-]+\.)?(youtube\.com|youtu\.be)/[^\s<>"'']*$' or length(v) > 300 then
+  v := regexp_replace(v, '^http://', 'https://', 'i');
+  if v !~* '^https://(([a-z0-9-]+\.)?(youtube\.com|youtu\.be)|jubil(2018)?\.cafe24\.com)/[^\s<>"'']*$' or length(v) > 300 then
     raise exception 'BAD_URL';
   end if;
   return v;

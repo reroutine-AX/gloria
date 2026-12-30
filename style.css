@@ -158,6 +158,12 @@ body.no-scroll { overflow: hidden; }
 .player-close { flex: none; min-height: 44px; padding: 8px 14px; border-radius: 10px; border: 1px solid #555; background: #222; color: #fff; font-weight: 700; font-size: 16px; cursor: pointer; }
 .player-frame { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 0; }
 .player-frame iframe { width: 100%; max-height: 100%; aspect-ratio: 16 / 9; border: 0; background: #000; }
+.player-frame.page { display: block; overflow: hidden; background: #fff; }
+.player-frame.page iframe { display: block; max-width: none; max-height: none; aspect-ratio: auto; background: #fff; transform-origin: 0 0; }
+.player-error { padding: 24px; text-align: center; color: #fff; font-size: 16px; line-height: 1.6; }
+.player-error b { font-size: 19px; }
+.player-error p { color: #ccc; }
+.player-error a { text-decoration: none; }
 .player-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 14px; font-size: 14px; color: #bbb; flex-wrap: wrap; }
 .player-foot a { color: #fff; font-weight: 700; text-decoration: none; }
 /* 가로 화면: 머리·바닥을 줄여 영상(악보)을 최대한 크게 */
@@ -166,6 +172,7 @@ body.no-scroll { overflow: hidden; }
   .player-close { min-height: 36px; padding: 4px 12px; }
   .player-foot { display: none; }
   .player-frame iframe { height: 100%; width: auto; max-width: 100%; }
+  .player-frame.page iframe { max-width: none; }
 }
 .song-edit .field { margin-bottom: 10px; }
 .hymn-box { padding: 10px; margin-bottom: 10px; border-radius: 10px; background: var(--primary-soft); }

@@ -58,7 +58,7 @@
     PIN_CHANGE_REQUIRED: '처음 받은 PIN을 먼저 바꿔 주세요.',
     SAME_PIN: '새 PIN은 지금 PIN과 달라야 합니다.',
     EDIT_EXPIRED: '일정 날짜로부터 7일이 지나 파트장은 수정할 수 없습니다. 지휘자·총무에게 요청하세요.',
-    BAD_URL: '유튜브 주소(https://www.youtube.com/… 또는 https://youtu.be/…)만 넣을 수 있습니다.',
+    BAD_URL: '유튜브 또는 유빌라테 온라인연습실(jubil2018.cafe24.com) 주소만 넣을 수 있습니다.',
     BAD_SONG: '곡집을 고르거나 찬송가 장수를 입력해 주세요.',
     DUPLICATE_NAME: '이미 있는 이름입니다.',
     NO_DELEGATION: '오늘 이 파트의 대리 체크 권한이 없습니다.',
@@ -373,7 +373,7 @@
   function renderNotConfigured() {
     view(h('div', { class: 'login' },
       h('div', { class: 'login-head' },
-        h('img', { class: 'login-logo', src: 'icons/icon.svg?v=33', alt: '' }),
+        h('img', { class: 'login-logo', src: 'icons/icon.svg?v=34', alt: '' }),
         h('h1', null, '글로리아 출석')),
       h('div', { class: 'card' },
         h('h2', null, '서버 연결 설정이 필요합니다'),
@@ -416,7 +416,7 @@
 
     view(h('div', { class: 'login' },
       h('div', { class: 'login-head' },
-        h('img', { class: 'login-logo', src: 'icons/icon.svg?v=33', alt: '' }),
+        h('img', { class: 'login-logo', src: 'icons/icon.svg?v=34', alt: '' }),
         h('h1', null, '글로리아 찬양대'),
         h('div', { class: 'muted' }, '세한교회 · 출석체크')),
       h('form', { class: 'card', onsubmit: submit },
@@ -889,6 +889,16 @@
   // ------------------------------------------------------------------
   const songTitle = (x) => (x.hymn_no ? `찬송가 ${x.hymn_no}장` : x.songbook || '');
 
+  // 유빌라테 온라인연습실 주소면 https 주소를, 아니면 null
+  function jubilUrl(url) {
+    try {
+      const u = new URL(url);
+      if (!/^jubil(2018)?\.cafe24\.com$/.test(u.hostname) || !/^https?:$/.test(u.protocol)) return null;
+      u.protocol = 'https:';
+      return u.href;
+    } catch (_) { return null; }
+  }
+
   // 유튜브 주소 → 앱 안에서 재생할 embed 주소 (영상 ID·재생목록·시작 시간 지원)
   function ytEmbed(url) {
     let u;
@@ -909,15 +919,17 @@
     // enablejsapi: 재생 중인지 알려 받아 실제 재생 시간을 잼
     const q = new URLSearchParams({ rel: '0', playsinline: '1', autoplay: '1', enablejsapi: '1', origin: location.origin });
     if (start) q.set('start', String(start));
+    // 영상 주소에 붙은 재생목록(믹스·비공개 목록)은 앱 안에서 막힐 수 있어 빼고, 그 영상만 재생
+    if (id) return /^[\w-]{11}$/.test(id) ? `https://www.youtube-nocookie.com/embed/${id}?${q}` : null;
     if (list) q.set('list', list);
-    if (id && /^[\w-]{6,20}$/.test(id)) return `https://www.youtube-nocookie.com/embed/${id}?${q}`;
     if (list && /^[\w-]+$/.test(list)) return `https://www.youtube-nocookie.com/embed/videoseries?${q}`;
     return null;
   }
 
   // 앱 안 유튜브 창: 악보 영상을 보면서 연습. 가로로 돌리면 화면 가득
   function openPlayer(title, url, meta = {}) {
-    const src = ytEmbed(url);
+    const jubil = jubilUrl(url);
+    const src = jubil || ytEmbed(url);
     if (!src) { window.open(url, '_blank', 'noopener'); return; }
 
     // ---- 연습 기록: 연 횟수 1회 + 열어 둔 시간(화면 켜져 있을 때) + 재생 시간(유튜브가 알려줄 때)
@@ -940,8 +952,17 @@
       if (!/^https:\/\/www\.youtube(-nocookie)?\.com$/.test(e.origin)) return;
       let d; try { d = typeof e.data === 'string' ? JSON.parse(e.data) : e.data; } catch (_) { return; }
       if (!d) return;
+      if (d.event === 'onError') { showError(); return; }
       if (d.event === 'onStateChange' && typeof d.info === 'number') P.state = d.info;
       else if (d.info && typeof d.info.playerState === 'number') P.state = d.info.playerState;
+    };
+    // 삭제·비공개이거나 다른 사이트 재생을 막아 둔 영상: 이유와 유튜브로 여는 버튼을 보여 줌
+    const showError = () => {
+      if (wrap.querySelector('.player-error')) return;
+      wrap.querySelector('.player-frame').replaceChildren(h('div', { class: 'player-error' },
+        h('b', null, '앱 안에서 재생할 수 없는 영상입니다'),
+        h('p', null, '영상이 삭제·비공개되었거나, 올린 곳에서 다른 앱의 재생을 막아 둔 경우입니다.'),
+        h('a', { class: 'btn primary', href: url, target: '_blank', rel: 'noopener noreferrer' }, '유튜브에서 열기')));
     };
     const onHide = () => { if (document.visibilityState === 'hidden') flush(true); };
     window.addEventListener('message', onMsg);
@@ -954,26 +975,41 @@
       window.removeEventListener('message', onMsg);
       document.removeEventListener('visibilitychange', onHide);
       window.removeEventListener('pagehide', onHide);
+      window.removeEventListener('resize', fit);
       wrap.remove(); document.removeEventListener('keydown', onKey); document.body.classList.remove('no-scroll');
     };
     const onKey = (e) => { if (e.key === 'Escape') close(); };
+    // 유빌라테 페이지는 PC 너비(약 1010px)로 고정돼 있어, 화면 너비에 맞게 줄여서 보여 줌
+    const fit = () => {
+      if (!jubil) return;
+      const box = wrap.querySelector('.player-frame');
+      const k = Math.min(1, box.clientWidth / 1012);
+      Object.assign(box.firstChild.style, { width: `${box.clientWidth / k}px`, height: `${box.clientHeight / k}px`, transform: `scale(${k})` });
+    };
     const wrap = h('div', { class: 'player-backdrop', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
       h('div', { class: 'player-head' },
         h('div', { class: 'player-title' }, title),
         h('button', { type: 'button', class: 'player-close', 'aria-label': '닫기', onclick: close }, '✕ 닫기')),
-      h('div', { class: 'player-frame' },
+      h('div', { class: 'player-frame' + (jubil ? ' page' : '') },
         h('iframe', {
           src, title, allow: 'autoplay; encrypted-media; picture-in-picture; fullscreen',
           allowfullscreen: true, referrerpolicy: 'strict-origin-when-cross-origin',
           // 재생 상태를 알려 달라고 요청
-          onload: (e) => { try { e.target.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }), '*'); } catch (_) { /* 무시 */ } },
+          onload: (e) => {
+            if (jubil) return;
+            const send = (m) => { try { e.target.contentWindow.postMessage(JSON.stringify({ id: 1, channel: 'widget', ...m }), '*'); } catch (_) { /* 무시 */ } };
+            send({ event: 'listening' });
+            for (const ev of ['onStateChange', 'onError']) send({ event: 'command', func: 'addEventListener', args: [ev] });
+          },
         })),
       h('div', { class: 'player-foot' },
-        h('span', null, '📱 가로로 돌리면 악보를 크게 볼 수 있습니다'),
-        h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, '유튜브 앱에서 열기 ›')));
+        h('span', null, jubil ? '영상 아래 단추로 파트를 고를 수 있습니다' : '📱 가로로 돌리면 악보를 크게 볼 수 있습니다'),
+        h('a', { href: jubil || url, target: '_blank', rel: 'noopener noreferrer' }, jubil ? '유빌라테에서 열기 ›' : '유튜브 앱에서 열기 ›')));
     document.addEventListener('keydown', onKey);
     document.body.classList.add('no-scroll');
     document.body.append(wrap);
+    fit();
+    window.addEventListener('resize', fit);
   }
 
   function ytButton(label, url, primary, title, meta) {
@@ -1087,7 +1123,7 @@
         mp ? h('div', { class: 'my-practice' },
           h('span', null, '이번 달 내 연습'), h('b', null, `${mp.clicks}회`), h('b', null, fmtDur(mp.open_seconds))) : null),
       cards.length ? cards : h('div', { class: 'card empty' }, S.songPast ? '지난 연습곡이 없습니다.' : '다가오는 일정에 등록된 연습곡이 없습니다.'),
-      !isAdmin ? h('p', { class: 'muted small' }, '▶ 버튼을 누르면 앱 안에 유튜브 화면이 떠서 악보를 보며 연습할 수 있습니다. 연습곡은 지휘자·총무가 등록합니다.') : null,
+      !isAdmin ? h('p', { class: 'muted small' }, '▶ 버튼을 누르면 앱 안에 영상 화면이 떠서 악보를 보며 연습할 수 있습니다. 연습곡은 지휘자·총무가 등록합니다.') : null,
       S.isMember ? h('p', { class: 'muted small' }, '앱 안에서 영상을 연 횟수와 시간이 저장됩니다. 개인별 기록은 본인만 볼 수 있고, ' + (takesAttendance(S.selfPart)
         ? '모두에게는 이름 없는 파트·전체 통계로만 보입니다.' : '지휘자·반주자의 기록은 통계에 들어가지 않습니다.')) : null);
   }
@@ -1159,7 +1195,7 @@
               ? h('button', { type: 'button', class: 'btn small danger', onclick: () => { items.splice(idx, 1); draw(); } }, '삭제') : null),
           h('label', { class: 'field' }, h('span', null, '찬양곡집 / 찬송가'), sel),
           hymn,
-          h('label', { class: 'field' }, h('span', null, '유튜브 음원 (전체)'),
+          h('label', { class: 'field' }, h('span', null, '음원 주소 (전체) · 유튜브 또는 유빌라테'),
             urlInput(it.url_all, 'https://youtu.be/…', (v) => { it.url_all = v; })),
           it.showParts
             ? PARTS.map(([k, l]) => h('label', { class: 'field' }, h('span', null, `${l} 음원`),
@@ -1170,9 +1206,14 @@
       h('button', { type: 'button', class: 'btn primary block', onclick: save }, '저장'));
     };
 
+    // 저장 전에 앱에서 열 수 있는 주소인지 확인(잘린 주소·채널 주소 등은 여기서 알려 줌)
+    const badUrl = (u) => u && !jubilUrl(u) && !ytEmbed(u);
     const save = async () => {
       const out = [];
       for (const [i, it] of items.entries()) {
+        if ([it.url_all, ...Object.values(it.urls)].some(badUrl)) {
+          return toast(`곡 ${i + 1}: 주소를 확인하세요. 유튜브 영상(재생목록) 또는 유빌라테 온라인연습실 주소만 열 수 있습니다.`, true);
+        }
         if (!it.isHymn && !it.songbook_id) {
           if (!it.url_all && !Object.values(it.urls).some(Boolean)) continue; // 빈 곡은 무시
           return toast(`곡 ${i + 1}: 곡집 또는 찬송가를 고르세요.`, true);

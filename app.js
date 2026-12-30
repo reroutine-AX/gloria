@@ -365,13 +365,8 @@
         h('p', { class: 'muted' }, 'config.js 파일에 Supabase 주소(SUPABASE_URL)와 공개 키(SUPABASE_ANON_KEY)를 입력한 뒤 다시 배포해 주세요. 자세한 방법은 저장소의 docs/SETUP.md 를 참고하세요.'))));
   }
 
-  // 'member' = 대원 개인, 'staff' = 파트장·관리자 (마지막 선택을 기억)
-  const MODE_KEY = 'gloria.loginMode';
-  let loginMode = (() => { try { return localStorage.getItem(MODE_KEY) === 'staff' ? 'staff' : 'member'; } catch (_) { return 'member'; } })();
-
-  function renderLogin() {
-    let role = null;
-    const isMember = loginMode === 'member';
+  // 평소에는 이름 + 개인 PIN. 비상용 관리자 로그인은 화면 아래 작은 버튼으로만 열리고 기억하지 않음
+  function renderLogin(emergency = false) {
     const pin = h('input', {
       type: 'password', inputmode: 'numeric', autocomplete: 'current-password', pattern: '[0-9]*',
       maxlength: '8', class: 'pin-input', placeholder: 'PIN', 'aria-label': 'PIN 번호',
@@ -379,23 +374,12 @@
     const nameInput = h('input', {
       type: 'text', autocomplete: 'username', maxlength: '30', placeholder: '예: 홍길동', 'aria-label': '이름',
     });
-    const roleBtns = [...PARTS, ['admin', '관리자 (지휘자·총무)']].map(([val, label]) =>
-      h('button', {
-        type: 'button', class: 'role-btn' + (val === 'admin' ? ' admin' : ''), 'data-role': val,
-        onclick: (e) => {
-          role = val;
-          for (const b of document.querySelectorAll('.role-btn')) b.classList.toggle('on', b === e.currentTarget);
-          pin.focus();
-        },
-      }, label));
-
     const enter = (r, extra = {}) => {
       S.token = r.token; S.role = r.role; S.name = r.name || null; S.mustChange = !!r.must_change;
       S.isMember = !!r.is_member;
       S.proxyParts = []; S.proxyEvents = [];
       S.part = null; S.eventId = null; S.statPart = null;
       store({ token: r.token, role: r.role, name: S.name, mustChange: S.mustChange, isMember: S.isMember, ...extra });
-      try { localStorage.setItem(MODE_KEY, loginMode); } catch (_) { /* 무시 */ }
       loadProxy().then(() => {
         S.tab = homeTab();
         renderShell();
@@ -405,21 +389,15 @@
 
     const submit = async (e) => {
       e.preventDefault();
-      if (isMember && !nameInput.value.trim()) return toast('이름을 입력해 주세요.', true);
-      if (!isMember && !role) return toast('파트 또는 관리자를 먼저 선택해 주세요.', true);
+      if (!emergency && !nameInput.value.trim()) return toast('이름을 입력해 주세요.', true);
       if (!/^[0-9]{4,8}$/.test(pin.value)) return toast('PIN은 숫자 4~8자리입니다.', true);
-      const r = await run(() => (isMember
-        ? api('gloria_member_login', { p_name: nameInput.value.trim(), p_pin: pin.value })
-        : api('gloria_login', { p_role: role, p_pin: pin.value })));
+      const r = await run(() => (emergency
+        ? api('gloria_login', { p_role: 'admin', p_pin: pin.value })
+        : api('gloria_member_login', { p_name: nameInput.value.trim(), p_pin: pin.value })));
       if (!r) return;
       if (!r.ok) { pin.value = ''; return toast(ERR[r.error] || '로그인에 실패했습니다.', true); }
       enter(r);
     };
-
-    const modeChips = chips([['member', '개인 PIN'], ['staff', '역할 PIN']], loginMode, (m) => {
-      loginMode = m;
-      renderLogin();
-    });
 
     view(h('div', { class: 'login' },
       h('div', { class: 'login-head' },
@@ -427,16 +405,16 @@
         h('h1', null, '글로리아 찬양대'),
         h('div', { class: 'muted' }, '세한교회 · 출석체크')),
       h('form', { class: 'card', onsubmit: submit },
-        h('h2', null, '로그인'),
-        modeChips,
-        isMember
-          ? h('label', { class: 'field' }, h('span', null, '이름'), nameInput)
-          : h('div', { class: 'role-grid' }, roleBtns),
-        h('label', { class: 'field' }, h('span', null, isMember ? '개인 PIN' : 'PIN 번호'), pin),
+        h('h2', null, emergency ? '비상용 관리자 로그인' : '로그인'),
+        emergency ? null : h('label', { class: 'field' }, h('span', null, '이름'), nameInput),
+        h('label', { class: 'field' }, h('span', null, emergency ? '관리자 PIN' : '개인 PIN'), pin),
         h('button', { type: 'submit', class: 'btn primary block' }, '로그인')),
       h('p', { class: 'muted small center' },
-        isMember ? '대원·파트장·임원 모두 이름과 개인 PIN으로 로그인합니다. 처음 PIN은 휴대폰 번호 뒷 4자리 등 안내받은 번호이며, 첫 로그인 때 새 PIN으로 바꿉니다.'
-                 : '역할 PIN은 처음 설정용·비상용입니다. 평소에는 [개인 PIN]으로 로그인하세요.')));
+        emergency ? '처음 설정할 때나 개인 PIN을 잊었을 때만 씁니다. 평소에는 관리자도 이름과 개인 PIN으로 로그인하세요.'
+                  : '대원·파트장·임원 모두 이름과 개인 PIN으로 로그인합니다. 처음 PIN은 휴대폰 번호 뒷 4자리 등 안내받은 번호이며, 첫 로그인 때 새 PIN으로 바꿉니다.'),
+      h('div', { class: 'center' },
+        h('button', { type: 'button', class: 'login-alt', onclick: () => renderLogin(!emergency) },
+          emergency ? '← 개인 PIN으로 로그인' : '비상용 관리자 로그인'))));
   }
 
   async function logout(callServer = true) {
@@ -1695,22 +1673,17 @@
     if (S.tab !== 'settings') return;
     if (!st) return view(h('h1', null, '설정'), h('div', { class: 'empty' }, '불러오지 못했습니다.'));
 
-    const roleSel = h('select', null, [...PARTS, ['admin', '관리자']].map(([k, l]) =>
-      h('option', { value: k }, `${l}${st.pins[k] ? '' : ' (미설정)'}`)));
     const pin1 = h('input', { type: 'password', inputmode: 'numeric', maxlength: '8', autocomplete: 'new-password', placeholder: '숫자 4~8자리' });
     const pin2 = h('input', { type: 'password', inputmode: 'numeric', maxlength: '8', autocomplete: 'new-password', placeholder: '한 번 더 입력' });
     const savePin = async (e) => {
       e.preventDefault();
       if (!/^[0-9]{4,8}$/.test(pin1.value)) return toast('PIN은 숫자 4~8자리여야 합니다.', true);
       if (pin1.value !== pin2.value) return toast('두 PIN이 서로 다릅니다.', true);
-      const label = roleSel.options[roleSel.selectedIndex].text;
-      if (!window.confirm(`${label} PIN을 변경할까요?\n해당 역할로 로그인된 기기는 모두 로그아웃됩니다.`)) return;
-      const role = roleSel.value;
-      const ok = await run(() => api('gloria_set_pin', { p_token: S.token, p_role: role, p_pin: pin1.value }).then(() => true));
+      if (!window.confirm('비상용 관리자 PIN을 변경할까요?\n관리자로 로그인된 기기는 모두 로그아웃됩니다.')) return;
+      const ok = await run(() => api('gloria_set_pin', { p_token: S.token, p_role: 'admin', p_pin: pin1.value }).then(() => true));
       if (!ok) return;
       toast('PIN을 변경했습니다.');
-      if (role === 'admin') { logout(false); return; }
-      renderSettings();
+      logout(false);
     };
 
     const startInput = h('input', { type: 'date', value: st.schedule_start });
@@ -1722,8 +1695,8 @@
 
     view(h('h1', null, '설정'),
       h('form', { class: 'card', onsubmit: savePin },
-        h('h2', null, 'PIN 변경'),
-        h('label', { class: 'field' }, h('span', null, '대상'), roleSel),
+        h('h2', null, '비상용 관리자 PIN 변경'),
+        h('p', { class: 'muted small' }, '로그인 화면 맨 아래 [비상용 관리자 로그인]에 쓰는 번호입니다. 파트장은 이 PIN이 필요 없고, 대원 탭에서 임원 지정을 하면 개인 PIN으로 로그인합니다.'),
         h('div', { class: 'row-2' },
           h('label', { class: 'field' }, h('span', null, '새 PIN'), pin1),
           h('label', { class: 'field' }, h('span', null, '새 PIN 확인'), pin2)),

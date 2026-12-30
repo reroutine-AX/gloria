@@ -43,7 +43,7 @@ insert into gloria.settings (key, value)
 values ('schedule_start', to_char((now() at time zone 'Asia/Seoul')::date, 'YYYY-MM-DD'))
 on conflict (key) do nothing;
 
--- 역할별 PIN (해시만 저장)
+-- 비상용 관리자 PIN (해시만 저장). 파트장은 개인 PIN + 임원 지정으로만 로그인하므로 'admin' 한 줄만 사용
 create table if not exists gloria.pins (
   role       text primary key check (role in ('soprano', 'alto', 'tenor', 'bass', 'admin')),
   pin_hash   text not null,
@@ -194,6 +194,11 @@ create index if not exists delegations_member_idx on gloria.delegations (member_
 alter table gloria.sessions
   add column if not exists member_id bigint references gloria.members (id) on delete cascade;
 
+-- 예전 파트장 역할 PIN 폐지: 남은 PIN과 그 PIN으로 로그인된 기기만 정리
+-- (관리자 PIN, 개인 PIN으로 로그인한 파트장은 그대로 유지)
+delete from gloria.pins where role <> 'admin';
+delete from gloria.sessions where member_id is null and role <> 'admin';
+
 -- 이중 잠금: API 역할에서 테이블 권한 제거 + RLS(정책 없음 = 외부 접근 전면 차단)
 -- 서버 함수는 테이블 소유자 권한으로 실행되므로 RLS 영향을 받지 않습니다.
 revoke all on all tables in schema gloria from public;
@@ -305,13 +310,14 @@ begin
   on conflict (event_date, kind) where kind <> 'special' do nothing;
 end $$;
 
--- PIN 설정 (SQL Editor 에서 최초 설정 시 직접 호출: select gloria.set_pin('admin', '123456');)
+-- 비상용 관리자 PIN 설정 (SQL Editor 에서 최초 설정 시 직접 호출: select gloria.set_pin('admin', '123456');)
 create or replace function gloria.set_pin(p_role text, p_pin text)
 returns text language plpgsql security definer
 set search_path = gloria, pg_temp
 as $$
 begin
-  if p_role not in ('soprano', 'alto', 'tenor', 'bass', 'admin') then
+  -- 파트장은 역할 PIN 없이 개인 PIN + 임원 지정으로 로그인
+  if p_role is distinct from 'admin' then
     raise exception 'BAD_ROLE';
   end if;
   if p_pin is null or p_pin !~ '^[0-9]{4,8}$' then
@@ -431,7 +437,7 @@ end $$;
 -- 공개 API 함수 (웹앱에서 RPC로 호출)
 -- ---------------------------------------------------------------------
 
--- 로그인: 역할 + PIN → 토큰
+-- 비상용 관리자 로그인: 'admin' + PIN → 토큰 (파트장 역할 PIN 로그인은 폐지)
 create or replace function public.gloria_login(p_role text, p_pin text)
 returns json language plpgsql volatile security definer
 set search_path = gloria, pg_temp
@@ -441,6 +447,10 @@ declare
   v_hash text;
   v_token uuid;
 begin
+  if p_role is distinct from 'admin' then
+    return json_build_object('ok', false, 'error', 'BAD_ROLE');
+  end if;
+
   -- 같은 역할로 10분 안에 10번 틀리면 잠금
   if gloria.login_locked(v_ip, left(p_role, 20), 10) then
     return json_build_object('ok', false, 'error', 'LOCKED');

@@ -493,6 +493,23 @@
     S.roster = S.eventId
       ? await api('gloria_roster', { p_token: S.token, p_event_id: S.eventId, p_part: S.role === 'admin' ? S.part : null })
       : null;
+    syncParts();
+  }
+
+  // 명단의 저장된 값으로 일정 목록의 파트별 입력 상태("입력 전"·"입력 ✓")를 맞춤
+  function syncParts(only) {
+    const r = S.roster;
+    const ev = r && r.event && S.events.find((e) => e.id === r.event.id);
+    if (!ev || !ev.parts) return; // 대리 체크 일정에는 입력 상태가 없음
+    for (const part of new Set(r.members.map((m) => m.part))) {
+      if (only && !only.has(part)) continue;
+      const ms = r.members.filter((m) => m.part === part);
+      ev.parts[part] = {
+        eligible: ms.length,
+        checked: ms.filter((m) => m.present != null).length,
+        present: ms.filter((m) => m.present === true).length,
+      };
+    }
   }
 
   async function renderCheck() {
@@ -809,14 +826,16 @@
       await (proxy
         ? api('gloria_proxy_save', { p_token: S.token, p_event_id: eventId, p_part: part, p_items: items }, { silent: true })
         : api('gloria_save_attendance', { p_token: S.token, p_event_id: eventId, p_items: items }, { silent: true }));
+      const savedParts = new Set();
       // 저장된 값 반영 (저장 중에 또 바뀐 항목은 남겨 둠)
       for (const it of items) {
         if (S.draft.has(it.member_id) && S.draft.get(it.member_id) === it.present) S.draft.delete(it.member_id);
         if (S.roster && S.roster.event && S.roster.event.id === eventId) {
           const m = S.roster.members.find((x) => x.id === it.member_id);
-          if (m) m.present = it.present;
+          if (m) { m.present = it.present; savedParts.add(m.part); }
         }
       }
+      if (savedParts.size) syncParts(savedParts);
       AS.delay = 3000;
       AS.state = S.draft.size ? 'saving' : 'saved';
       if ((S.tab === 'check' || S.tab === 'proxy') && S.eventId === eventId) drawCheck(); else setSaveState(AS.state);

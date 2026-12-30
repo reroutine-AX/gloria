@@ -95,7 +95,7 @@ create unique index if not exists events_sunday_uniq
   on gloria.events (event_date, kind) where kind <> 'special';
 create index if not exists events_date_idx on gloria.events (event_date);
 
--- 출석 기록 (출석 = true, 결석 = false, 기록 없음 = 미체크)
+-- 출석 기록 (출석 = true, 결석 = false). 기록이 없으면 결석으로 셈(gloria.counts_now 참고)
 create table if not exists gloria.attendance (
   event_id   bigint not null references gloria.events (id) on delete cascade,
   member_id  bigint not null references gloria.members (id) on delete cascade,
@@ -274,6 +274,17 @@ as $$
   select exists (select 1 from gloria.holds h
                   where h.member_id = p_member_id and h.start_date <= p_date
                     and (h.return_date is null or h.return_date > p_date))
+$$;
+
+-- 출석 기록이 없는 대원을 결석으로 셀 때가 되었는지: 지난 날짜는 항상, 오늘은 그 파트가 체크를 시작한 뒤부터
+-- (오늘 아직 시작하지 않은 연습 때문에 출석률이 미리 떨어지지 않게 함. on_hold 와 같은 이유로 set 절 없음)
+create or replace function gloria.counts_now(p_event_id bigint, p_date date, p_part text)
+returns boolean language sql stable
+as $$
+  select p_date < gloria.today()
+      or (p_date = gloria.today()
+          and exists (select 1 from gloria.attendance a join gloria.members m on m.id = a.member_id
+                       where a.event_id = p_event_id and m.part = p_part))
 $$;
 
 -- 토큰 확인 → 역할 반환
@@ -578,7 +589,7 @@ begin
                            'is_member', true, 'must_change', v_must);
 end $$;
 
--- 본인 출석 현황 (시작일 이전·탈퇴일 이후·홀드 기간·취소·미래 일정 제외) + 같은 파트 평균
+-- 본인 출석 현황. 기록이 없으면 결석 (시작일 이전·탈퇴일 이후·홀드 기간·취소·미래 일정 제외) + 같은 파트 평균
 create or replace function public.gloria_my_status(p_token uuid, p_from date, p_to date)
 returns json language plpgsql volatile security definer
 set search_path = gloria, pg_temp
@@ -602,14 +613,15 @@ begin
   perform gloria.ensure_sundays(p_from, least(p_to, gloria.today()));
 
   with mine as (
-    select e.id, e.event_date, e.kind, e.title, a.present
+    select e.id, e.event_date, e.kind, e.title, coalesce(a.present, false) as present
       from gloria.events e
       left join gloria.attendance a on a.event_id = e.id and a.member_id = me.id
      where not e.cancelled and e.event_date between v_from and v_to
        and gloria.takes_attendance(me.part)
        and not gloria.on_hold(me.id, e.event_date)
+       and gloria.counts_now(e.id, e.event_date, me.part)
   ), part_elig as (
-    select a.present
+    select coalesce(a.present, false) as present
       from gloria.events e
       join gloria.members m on m.part = me.part and e.event_date >= m.start_date
                            and (m.end_date is null or e.event_date <= m.end_date)
@@ -617,6 +629,7 @@ begin
      where not e.cancelled and e.event_date between v_from and v_to
        and gloria.takes_attendance(m.part)
        and not gloria.on_hold(m.id, e.event_date)
+       and gloria.counts_now(e.id, e.event_date, m.part)
   )
   select json_build_object(
     'member', json_build_object('name', me.name, 'part', me.part,
@@ -631,8 +644,7 @@ begin
     'summary', (select json_build_object(
                   'eligible', count(*),
                   'present', count(*) filter (where present),
-                  'absent', count(*) filter (where not present),
-                  'unchecked', count(*) filter (where present is null)) from mine),
+                  'absent', count(*) filter (where not present)) from mine),
     'part', (select json_build_object(
                'present', count(*) filter (where present),
                'absent', count(*) filter (where not present)) from part_elig),
@@ -641,8 +653,7 @@ begin
         from (select to_char(event_date, 'YYYY-MM') as month,
                      count(*) as eligible,
                      count(*) filter (where present) as present,
-                     count(*) filter (where not present) as absent,
-                     count(*) filter (where present is null) as unchecked
+                     count(*) filter (where not present) as absent
                 from mine group by 1) t), '[]'::json),
     'events', coalesce((
       select json_agg(json_build_object('event_date', event_date, 'kind', kind, 'title', title, 'present', present)
@@ -1011,7 +1022,7 @@ begin
     'proxy:' || (select name from gloria.members where id = v_id));
 end $$;
 
--- 출석률 통계 (개인별·파트별·월별). 시작일 이전·탈퇴일 이후·홀드 기간·취소된 일정·미래 일정은 제외
+-- 출석률 통계 (개인별·파트별·월별). 기록이 없으면 결석. 시작일 이전·탈퇴일 이후·홀드 기간·취소된 일정·미래 일정은 제외
 create or replace function public.gloria_stats(p_token uuid, p_from date, p_to date, p_part text)
 returns json language plpgsql volatile security definer
 set search_path = gloria, pg_temp
@@ -1033,13 +1044,14 @@ begin
       from gloria.events e
      where not e.cancelled and e.event_date between p_from and v_to
   ), elig as (
-    select m.id as member_id, m.name, m.part, m.start_date, m.end_date, ev.event_date, a.present
+    select m.id as member_id, m.name, m.part, m.start_date, m.end_date, ev.event_date, coalesce(a.present, false) as present
       from gloria.members m
       join ev on ev.event_date >= m.start_date and (m.end_date is null or ev.event_date <= m.end_date)
       left join gloria.attendance a on a.event_id = ev.id and a.member_id = m.id
      where (v_part is null or m.part = v_part)
        and gloria.takes_attendance(m.part)
        and not gloria.on_hold(m.id, ev.event_date)
+       and gloria.counts_now(ev.id, ev.event_date, m.part)
   )
   select json_build_object(
     'from', p_from,
@@ -1051,8 +1063,7 @@ begin
           select member_id as id, name, part, start_date, end_date,
                  count(*) as eligible,
                  count(*) filter (where present) as present,
-                 count(*) filter (where not present) as absent,
-                 count(*) filter (where present is null) as unchecked
+                 count(*) filter (where not present) as absent
             from elig
            group by member_id, name, part, start_date, end_date
         ) t), '[]'::json),
@@ -1063,8 +1074,7 @@ begin
                  count(distinct member_id) as members,
                  count(*) as eligible,
                  count(*) filter (where present) as present,
-                 count(*) filter (where not present) as absent,
-                 count(*) filter (where present is null) as unchecked
+                 count(*) filter (where not present) as absent
             from elig
            group by part
         ) t), '[]'::json),
@@ -1074,8 +1084,7 @@ begin
           select to_char(event_date, 'YYYY-MM') as month, part,
                  count(*) as eligible,
                  count(*) filter (where present) as present,
-                 count(*) filter (where not present) as absent,
-                 count(*) filter (where present is null) as unchecked
+                 count(*) filter (where not present) as absent
             from elig
            group by 1, 2
         ) t), '[]'::json)

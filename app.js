@@ -452,9 +452,9 @@
     if (e.cancelled) s += ' (취소)';
     const p = Object.values(e.parts || {});
     if (!e.cancelled && p.length && e.event_date <= today()) {
-      const el = p.reduce((a, x) => a + x.eligible, 0);
-      const ch = p.reduce((a, x) => a + x.checked, 0);
-      s += ch >= el ? ' ✓' : ` · ${ch}/${el}`;
+      // 파트별로 출석 입력을 시작했는지
+      const done = p.filter((x) => x.checked > 0).length;
+      s += done === p.length ? ' ✓' : p.length === 1 ? ' · 입력 전' : ` · ${done}/${p.length}파트 입력`;
     }
     return s;
   }
@@ -579,27 +579,22 @@
       ? h('div', { class: 'notice warn', style: 'margin:0 0 12px' }, '일정 날짜로부터 7일이 지나 보기만 할 수 있습니다. 수정이 필요하면 지휘자·총무에게 요청하세요.')
       : null;
 
-    let nP = 0, nA = 0, nN = 0;
-    for (const m of members) {
-      const v = currentValue(m);
-      if (v === true) nP++; else if (v === false) nA++; else nN++;
-    }
+    // 기록이 없으면 결석. 단, 취소됐거나 아직 오지 않은 일정은 출석·결석을 표시하지 않음
+    const countable = !ev.cancelled && ev.event_date <= today();
+    const nP = members.filter((m) => currentValue(m) === true).length;
+    const nA = members.length - nP;
 
-    const counter = h('div', { class: 'counter' },
+    const counter = countable ? h('div', { class: 'counter' },
       h('div', { class: 'c-ok' }, h('b', null, nP), h('span', { class: 'small muted' }, '출석')),
-      h('div', { class: 'c-bad' }, h('b', null, nA), h('span', { class: 'small muted' }, '결석')),
-      h('div', { class: 'c-none' }, h('b', null, nN), h('span', { class: 'small muted' }, '미체크')));
+      h('div', { class: 'c-bad' }, h('b', null, nA), h('span', { class: 'small muted' }, '결석'))) : null;
 
-    const setAll = (val, onlyUnchecked) => {
-      for (const m of members) {
-        if (onlyUnchecked && currentValue(m) != null) continue;
-        setDraft(m, val);
-      }
+    const setAll = (val) => {
+      for (const m of members) setDraft(m, val);
       drawCheck();
       queueSave(0);
     };
 
-    // 기본은 결석: 출석한 사람만 누르면 되고, 처음 누르는 순간 같은 파트의 미체크 대원은 결석으로 함께 저장
+    // 기본은 결석: 출석한 사람만 누르면 되고, 처음 누르는 순간 같은 파트의 나머지는 결석으로 함께 저장
     const fillAbsent = (part) => {
       for (const x of members) if (x.part === part && currentValue(x) == null) setDraft(x, false);
     };
@@ -607,8 +602,8 @@
     const untouched = members.length > 0 && members.every((x) => currentValue(x) == null);
 
     const bulk = editable && members.length ? h('div', { class: 'btn-row', style: 'margin-bottom:10px' },
-      h('button', { type: 'button', class: 'btn small', onclick: () => setAll(true, false) }, '전원 출석'),
-      h('button', { type: 'button', class: 'btn small', onclick: () => { if (window.confirm('모두 결석으로 바꿀까요?')) setAll(false, false); } }, '전원 결석')) : null;
+      h('button', { type: 'button', class: 'btn small', onclick: () => setAll(true) }, '전원 출석'),
+      h('button', { type: 'button', class: 'btn small', onclick: () => { if (window.confirm('모두 결석으로 바꿀까요?')) setAll(false); } }, '전원 결석')) : null;
     // 맨 위: 파트별 총 인원(그 일정 날짜에 활동 중인 대원 기준)
     const showAll = isAdmin && !S.part;
     const curPart = proxy ? S.proxyPart : isAdmin ? S.part : S.role;
@@ -619,12 +614,11 @@
             h('span', null, l), h('b', null, members.filter((x) => x.part === k).length))))]
         : h('div', { class: 'hc-main' }, h('span', null, PART_NAME[curPart] || ''), h('span', null, '총'),
           h('b', null, members.length), h('span', null, '명'))) : null;
-    const legend = members.length ? h('div', { class: 'legend', 'aria-hidden': 'true' },
+    const legend = members.length && countable ? h('div', { class: 'legend', 'aria-hidden': 'true' },
       h('span', null, h('i', { class: 'sw p' }), '출석'),
-      h('span', null, h('i', { class: 'sw a' }), '결석'),
-      h('span', null, h('i', { class: 'sw n' }), '미체크')) : null;
+      h('span', null, h('i', { class: 'sw a' }), '결석')) : null;
     const startHint = editable && untouched
-      ? h('div', { class: 'notice info', style: 'margin:0 0 10px' }, '온 사람의 이름만 누르세요(초록 = 출석). 처음 누르는 순간 나머지는 자동으로 결석(빨강) 처리됩니다.')
+      ? h('div', { class: 'notice info', style: 'margin:0 0 10px' }, '온 사람의 이름만 누르세요(초록 = 출석). 누르지 않은 사람은 모두 결석(빨강)입니다.')
       : null;
 
     const list = h('div', { class: 'roster' });
@@ -635,12 +629,12 @@
         lastPart = m.part;
       }
       const v = currentValue(m);
-      // 이름 칸 전체가 버튼: 미체크/결석 → 출석(초록), 출석 → 결석(빨강)
-      const st = v === true ? 'p' : v === false ? 'a' : 'n';
+      // 이름 칸 전체가 버튼: 결석(빨강) ↔ 출석(초록)
+      const st = !countable ? '' : v === true ? 'p' : 'a';
       list.append(h('button', {
         type: 'button', class: `member-tile ${st}` + (S.draft.has(m.id) ? ' changed' : ''), disabled: !editable,
         'aria-pressed': v === true ? 'true' : 'false',
-        'aria-label': `${m.name} ${v === true ? '출석' : v === false ? '결석' : '미체크'}`,
+        'aria-label': countable ? `${m.name} ${v === true ? '출석' : '결석'}` : m.name,
         onclick: () => tap(m, v !== true),
       },
         h('span', { class: 'tile-name' }, m.name)));
@@ -662,21 +656,27 @@
 
   function summaryCard(ev) {
     const p = ev.parts || {};
-    let tE = 0, tC = 0, tP = 0;
+    // 지난 일정은 입력이 없어도 결석으로 셈. 오늘은 그 파트가 입력을 시작한 뒤부터 셈(서버의 counts_now 와 같은 규칙)
+    const past = ev.event_date < today();
+    let tE = 0, tP = 0, tA = 0;
     const rows = PARTS.map(([key, label]) => {
       const x = p[key] || { eligible: 0, checked: 0, present: 0 };
-      tE += x.eligible; tC += x.checked; tP += x.present;
+      const counted = !ev.cancelled && x.eligible > 0 && (past || x.checked > 0);
+      const absent = counted ? x.eligible - x.present : 0;
+      tE += x.eligible;
+      if (counted) { tP += x.present; tA += absent; }
       return h('tr', null, h('td', null, label), h('td', null, x.eligible),
-        h('td', null, x.checked >= x.eligible && x.eligible ? '완료' : `${x.checked}/${x.eligible}`),
-        h('td', null, x.present), h('td', null, rateEl(x.present, x.checked - x.present)));
+        h('td', null, !x.eligible || ev.cancelled || ev.event_date > today() ? '-' : x.checked > 0 ? '완료' : '입력 전'),
+        h('td', null, counted ? x.present : '-'), h('td', null, counted ? absent : '-'),
+        h('td', null, counted ? rateEl(x.present, absent) : '-'));
     });
     return h('div', { class: 'card' },
       h('div', { class: 'card-title' }, h('h2', null, '파트별 현황'), h('span', { class: 'muted small' }, fmtDateLong(ev.event_date))),
       h('div', { class: 'table-wrap' }, h('table', null,
-        h('thead', null, h('tr', null, h('th', null, '파트'), h('th', null, '대상'), h('th', null, '체크'), h('th', null, '출석'), h('th', null, '출석률'))),
+        h('thead', null, h('tr', null, h('th', null, '파트'), h('th', null, '대상'), h('th', null, '입력'), h('th', null, '출석'), h('th', null, '결석'), h('th', null, '출석률'))),
         h('tbody', null, rows,
-          h('tr', { class: 'total' }, h('td', null, '합계'), h('td', null, tE), h('td', null, `${tC}/${tE}`), h('td', null, tP),
-            h('td', null, rateEl(tP, tC - tP)))))));
+          h('tr', { class: 'total' }, h('td', null, '합계'), h('td', null, tE), h('td', null, ''), h('td', null, tP), h('td', null, tA),
+            h('td', null, rateEl(tP, tA)))))));
   }
 
   // 대리 체크 지정: 날짜(하루) + 파트 + 대원. 관리자는 모든 파트, 파트장은 자기 파트만
@@ -1253,24 +1253,24 @@
 
     if (!data) return view(h('h1', null, '출석 통계'), filters, h('div', { class: 'empty' }, '불러오지 못했습니다.'));
 
-    const tot = data.parts.reduce((a, p) => ({ present: a.present + p.present, absent: a.absent + p.absent, unchecked: a.unchecked + p.unchecked }), { present: 0, absent: 0, unchecked: 0 });
+    const tot = data.parts.reduce((a, p) => ({ present: a.present + p.present, absent: a.absent + p.absent }), { present: 0, absent: 0 });
     const r = rateOf(tot.present, tot.absent);
 
     const big = h('div', { class: 'big-stats' },
       h('div', null, h('b', null, r == null ? '-' : `${r}%`), h('span', null, '출석률')),
       h('div', null, h('b', null, data.event_count), h('span', null, '일정 수')),
-      h('div', null, h('b', null, tot.unchecked), h('span', null, '미체크')));
+      h('div', null, h('b', null, tot.absent), h('span', null, '결석')));
 
     // 파트별
     const partCard = h('div', { class: 'card' }, h('h2', null, '파트별'),
       h('div', { class: 'table-wrap' }, h('table', null,
-        h('thead', null, h('tr', null, ['파트', '인원', '출석', '결석', '미체크', '출석률'].map((x) => h('th', null, x)))),
+        h('thead', null, h('tr', null, ['파트', '인원', '출석', '결석', '출석률'].map((x) => h('th', null, x)))),
         h('tbody', null,
           data.parts.map((p) => h('tr', null, h('td', null, PART_NAME[p.part]), h('td', null, p.members), h('td', null, p.present),
-            h('td', null, p.absent), h('td', null, p.unchecked), h('td', null, rateEl(p.present, p.absent)))),
+            h('td', null, p.absent), h('td', null, rateEl(p.present, p.absent)))),
           data.parts.length > 1 ? h('tr', { class: 'total' }, h('td', null, '전체'), h('td', null, data.members.length), h('td', null, tot.present),
-            h('td', null, tot.absent), h('td', null, tot.unchecked), h('td', null, rateEl(tot.present, tot.absent))) : null,
-          !data.parts.length ? h('tr', null, h('td', { colspan: '6', class: 'muted' }, '기간 내 기록이 없습니다.')) : null))));
+            h('td', null, tot.absent), h('td', null, rateEl(tot.present, tot.absent))) : null,
+          !data.parts.length ? h('tr', null, h('td', { colspan: '5', class: 'muted' }, '기간 내 기록이 없습니다.')) : null))));
 
     // 월별
     const months = [...new Set(data.months.map((m) => m.month))];
@@ -1303,22 +1303,22 @@
           h('div', { class: 'nm' }, m.name, isAdmin && !S.statPart ? h('span', { class: 'tag part' }, PART_NAME[m.part]) : null),
           rateEl(m.present, m.absent),
           h('div', { class: 'bar' }, h('i', { style: `width:${rr || 0}%` })),
-          h('div', { class: 'meta' }, `출석 ${m.present} · 결석 ${m.absent}` + (m.unchecked ? ` · 미체크 ${m.unchecked}` : '') + ` / 대상 ${m.eligible}회`));
+          h('div', { class: 'meta' }, `출석 ${m.present} · 결석 ${m.absent}` + ` / 대상 ${m.eligible}회`));
       }),
       !people.length ? h('div', { class: 'empty' }, '기간 내 대상 대원이 없습니다.') : null);
 
     const note = h('p', { class: 'muted small' },
-      '출석률 = 출석 ÷ (출석 + 결석). 미체크는 계산에서 빠집니다. 각 대원의 시작일 이전·탈퇴일 이후·홀드 기간 일정, 취소된 일정, 아직 진행되지 않은 일정은 제외됩니다.');
+      '출석률 = 출석 ÷ (출석 + 결석). 출석을 누르지 않은 대원은 결석입니다. 오늘 일정은 파트에서 체크를 시작한 뒤부터 셉니다. 각 대원의 시작일 이전·탈퇴일 이후·홀드 기간 일정, 취소된 일정, 아직 진행되지 않은 일정은 제외됩니다.');
 
     view(h('h1', null, S.role === 'admin' ? '출석 통계' : `출석 통계 · ${PART_NAME[S.role]}`), filters, big, partCard, monthCard, personCard, note);
   }
 
   function downloadCsv(data, from) {
     const esc = (v) => { const s = String(v ?? ''); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-    const lines = [['이름', '파트', '시작일', '탈퇴일', '대상', '출석', '결석', '미체크', '출석률(%)'].join(',')];
+    const lines = [['이름', '파트', '시작일', '탈퇴일', '대상', '출석', '결석', '출석률(%)'].join(',')];
     for (const m of data.members) {
       const r = rateOf(m.present, m.absent);
-      lines.push([m.name, PART_NAME[m.part], m.start_date, m.end_date || '', m.eligible, m.present, m.absent, m.unchecked, r == null ? '' : r].map(esc).join(','));
+      lines.push([m.name, PART_NAME[m.part], m.start_date, m.end_date || '', m.eligible, m.present, m.absent, r == null ? '' : r].map(esc).join(','));
     }
     const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
     const a = h('a', { href: URL.createObjectURL(blob), download: `글로리아_출석통계_${from}_${data.to}.csv` });
@@ -1780,6 +1780,8 @@
     const startInput = h('input', { type: 'date', value: st.schedule_start });
     const saveStart = async () => {
       if (!startInput.value) return toast('날짜를 입력해 주세요.', true);
+      if (startInput.value < today() && startInput.value < st.schedule_start
+        && !window.confirm('지난 주일 연습 일정도 만들어집니다. 출석을 입력하지 않으면 그날은 전원 결석으로 계산되고, 만든 뒤에는 일정을 하나씩 취소해야 합니다. 계속할까요?')) return;
       const ok = await run(() => api('gloria_set_schedule_start', { p_token: S.token, p_date: startInput.value }).then(() => true));
       if (ok) toast('저장했습니다.');
     };
@@ -1795,7 +1797,7 @@
         h('p', { class: 'muted small' }, 'PIN은 서버에 암호화(해시)되어 저장되며, 관리자도 원래 PIN을 볼 수 없습니다. 잊어버리면 새로 설정하세요.')),
       h('div', { class: 'card' },
         h('h2', null, '자동 일정 시작일'),
-        h('p', { class: 'muted small' }, '이 날짜 이후의 주일마다 오전·오후 연습 일정이 자동으로 만들어집니다. 과거 출석을 입력하려면 날짜를 앞당기세요.'),
+        h('p', { class: 'muted small' }, '이 날짜 이후의 주일마다 오전·오후 연습 일정이 자동으로 만들어집니다. 과거 출석을 입력할 때만 날짜를 앞당기세요. 지난 주일을 입력하지 않으면 전원 결석으로 계산됩니다.'),
         h('div', { style: 'display:flex;gap:8px' }, startInput,
           h('button', { type: 'button', class: 'btn primary', onclick: saveStart }, '저장'))),
       h('div', { class: 'card' },
@@ -1820,7 +1822,7 @@
 
   const statusTag = (present) => (present === true
     ? h('span', { class: 'tag ok' }, '출석')
-    : present === false ? h('span', { class: 'tag absent' }, '결석') : h('span', { class: 'tag ended' }, '미체크'));
+    : h('span', { class: 'tag absent' }, '결석'));
 
   async function renderMine() {
     const [from, to] = myRange();
@@ -1854,16 +1856,15 @@
         h('div', { class: 'bar' }, h('i', { style: `width:${r || 0}%` }))),
       h('div', { class: 'person' },
         h('div', { class: 'nm' }, `${PART_NAME[m.part]} 파트 평균`), rateEl(d.part.present, d.part.absent),
-        h('div', { class: 'bar' }, h('i', { style: `width:${pr || 0}%;background:var(--primary)` }))),
-      s.unchecked ? h('p', { class: 'muted small' }, `아직 체크되지 않은 일정 ${s.unchecked}회는 출석률 계산에서 빠집니다.`) : null);
+        h('div', { class: 'bar' }, h('i', { style: `width:${pr || 0}%;background:var(--primary)` }))));
 
     const monthCard = d.months.length > 1 ? h('div', { class: 'card' }, h('h2', null, '월별'),
       h('div', { class: 'table-wrap' }, h('table', null,
-        h('thead', null, h('tr', null, ['월', '출석', '결석', '미체크', '출석률'].map((x) => h('th', null, x)))),
+        h('thead', null, h('tr', null, ['월', '출석', '결석', '출석률'].map((x) => h('th', null, x)))),
         h('tbody', null, d.months.map((x) => {
           const [y, mm] = x.month.split('-');
           return h('tr', null, h('td', null, `${y}.${mm}`), h('td', null, x.present), h('td', null, x.absent),
-            h('td', null, x.unchecked), h('td', null, rateEl(x.present, x.absent)));
+            h('td', null, rateEl(x.present, x.absent)));
         }))))) : null;
 
     const list = h('div', { class: 'card' }, h('h2', null, `일정별 기록 (${d.events.length}회)`),

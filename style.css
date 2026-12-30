@@ -201,12 +201,11 @@ body.no-scroll { overflow: hidden; }
 .notice.bad { background: var(--bad-soft); color: var(--bad); }
 .notice.info { background: var(--primary-soft); color: var(--primary); }
 
-.counter { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 12px 0; }
+.counter { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin: 12px 0; }
 .counter div { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 8px; text-align: center; }
 .counter b { display: block; font-size: 22px; }
 .counter .c-ok b { color: var(--ok); }
 .counter .c-bad b { color: var(--bad); }
-.counter .c-none b { color: var(--muted); }
 
 .roster { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 /* 가로로 돌리거나 넓은 화면이면 4열 */
@@ -243,7 +242,6 @@ body.no-scroll { overflow: hidden; }
 .legend .sw { display: inline-block; width: 20px; height: 20px; border-radius: 5px; border: 2px solid var(--line); }
 .legend .sw.p { background: var(--ok); border-color: var(--ok); }
 .legend .sw.a { background: var(--bad-soft); border-color: var(--bad); }
-.legend .sw.n { background: var(--card); }
 .tile-state { font-size: 13px; color: var(--muted); }
 .member-tile.p { background: var(--ok); border-color: var(--ok); color: #fff; }
 .member-tile.a { background: var(--bad-soft); border-color: var(--bad); color: var(--bad); }

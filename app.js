@@ -30,6 +30,10 @@
     EVENT_CANCELLED: '취소된 일정에는 출석을 기록할 수 없습니다.',
     FUTURE_EVENT: '아직 진행되지 않은 일정입니다.',
     NOT_ACTIVE_MEMBER: '이 일정 날짜에 활동 중인 대원이 아닙니다.',
+    MEMBER_ON_HOLD: '이 날짜에 홀드 중인 대원입니다. 다시 나오셨다면 관리자가 대원 탭에서 복귀 처리를 해 주세요.',
+    HOLD_OVERLAP: '이미 등록된 홀드 기간과 겹칩니다. 기존 홀드를 수정해 주세요.',
+    BAD_HOLD_DATES: '복귀일은 홀드 시작일보다 뒤여야 합니다.',
+    NO_HOLD: '홀드 기록을 찾을 수 없습니다.',
     NO_EVENT: '일정을 찾을 수 없습니다.',
     NO_MEMBER: '대원을 찾을 수 없습니다.',
     ONLY_SPECIAL: '주일 정기 연습은 삭제할 수 없습니다. 대신 "취소"를 사용하세요.',
@@ -1293,7 +1297,7 @@
       !people.length ? h('div', { class: 'empty' }, '기간 내 대상 대원이 없습니다.') : null);
 
     const note = h('p', { class: 'muted small' },
-      '출석률 = 출석 ÷ (출석 + 결석). 미체크는 계산에서 빠집니다. 각 대원의 시작일 이전·탈퇴일 이후 일정, 취소된 일정, 아직 진행되지 않은 일정은 제외됩니다.');
+      '출석률 = 출석 ÷ (출석 + 결석). 미체크는 계산에서 빠집니다. 각 대원의 시작일 이전·탈퇴일 이후·홀드 기간 일정, 취소된 일정, 아직 진행되지 않은 일정은 제외됩니다.');
 
     view(h('h1', null, S.role === 'admin' ? '출석 통계' : `출석 통계 · ${PART_NAME[S.role]}`), filters, big, partCard, monthCard, personCard, note);
   }
@@ -1314,6 +1318,11 @@
   // ------------------------------------------------------------------
   // 관리자: 대원 관리
   // ------------------------------------------------------------------
+  // 홀드: 시작일 ~ 복귀일 전날. 복귀일이 없으면 미정
+  const holdNow = (m) => (m.holds || []).find((x) => x.start_date <= today() && (!x.return_date || x.return_date > today()));
+  const holdNext = (m) => (m.holds || []).filter((x) => x.start_date > today()).pop(); // 최근 순이라 마지막이 가장 가까움
+  const holdText = (x) => `${x.start_date}부터 · ` + (x.return_date ? `${x.return_date} 복귀` : '복귀일 미정');
+
   async function renderMembers() {
     const all = await run(() => api('gloria_members', { p_token: S.token }));
     if (S.tab !== 'members') return;
@@ -1324,10 +1333,12 @@
     const list = all.filter((m) => (!S.memberPart || m.part === S.memberPart)
       && (S.memberShowEnded || isActive(m))
       && (!q || m.name.includes(q)));
-    const activeCount = all.filter(isActive).length;
+    const attending = (m) => isActive(m) && !holdNow(m);
+    const activeCount = all.filter(attending).length;
+    const holdCount = all.filter((m) => isActive(m) && holdNow(m)).length;
     const noPinCount = all.filter((m) => isActive(m) && !m.has_pin).length;
 
-    const counts = PARTS.map(([k, l]) => `${l} ${all.filter((m) => m.part === k && isActive(m)).length}`).join(' · ');
+    const counts = PARTS.map(([k, l]) => `${l} ${all.filter((m) => m.part === k && attending(m)).length}`).join(' · ');
 
     const search = h('input', {
       type: 'text', placeholder: '이름 검색', value: S.memberQuery, 'aria-label': '이름 검색',
@@ -1336,7 +1347,7 @@
 
     view(h('h1', null, '대원 관리'),
       h('div', { class: 'card' },
-        h('div', { class: 'muted small', style: 'margin-bottom:8px' }, `활동 중 ${activeCount}명 — ${counts}`),
+        h('div', { class: 'muted small', style: 'margin-bottom:8px' }, `활동 중 ${activeCount}명 — ${counts}` + (holdCount ? ` · 홀드 중 ${holdCount}명` : '')),
         h('div', { class: 'btn-row', style: 'margin-bottom:10px' },
           h('button', { type: 'button', class: 'btn primary', onclick: () => memberForm(null) }, '+ 대원 추가'),
           h('button', { type: 'button', class: 'btn', onclick: importForm }, '일괄 등록')),
@@ -1357,10 +1368,13 @@
           h('div', { class: 'list-main' },
             h('div', { class: 't' }, m.name, h('span', { class: 'tag part' }, PART_NAME[m.part]),
               !isActive(m) ? h('span', { class: 'tag ended' }, '탈퇴') : null,
+              isActive(m) && holdNow(m) ? h('span', { class: 'tag hold' }, '홀드 중')
+                : isActive(m) && holdNext(m) ? h('span', { class: 'tag' }, '홀드 예정') : null,
               isActive(m) && !m.has_pin ? h('span', { class: 'tag special' }, 'PIN 미발급') : null,
               isActive(m) && m.must_change ? h('span', { class: 'tag' }, 'PIN 변경 전') : null,
               m.staff_role ? h('span', { class: 'tag ok' }, m.staff_role === 'admin' ? '관리자' : `${PART_NAME[m.staff_role]} 파트장`) : null),
-            h('div', { class: 's' }, `시작 ${m.start_date}` + (m.end_date ? ` · 탈퇴 ${m.end_date}` : '') + (m.memo ? ` · ${m.memo}` : ''))),
+            h('div', { class: 's' }, `시작 ${m.start_date}` + (m.end_date ? ` · 탈퇴 ${m.end_date}` : '') + (m.memo ? ` · ${m.memo}` : '')),
+            isActive(m) && (holdNow(m) || holdNext(m)) ? h('div', { class: 's' }, `홀드 ${holdText(holdNow(m) || holdNext(m))}`) : null),
           h('span', { class: 'muted', 'aria-hidden': 'true' }, '›'))),
         !list.length ? h('div', { class: 'empty' }, all.length ? '조건에 맞는 대원이 없습니다.' : '등록된 대원이 없습니다. [+ 대원 추가] 또는 [일괄 등록]으로 시작하세요.') : null));
   }
@@ -1418,6 +1432,13 @@
       h('label', { class: 'field' }, h('span', null, '임원 지정'), staffRole),
       h('p', { class: 'muted small' }, '임원으로 지정하면 이 대원이 개인 PIN으로 로그인했을 때 해당 화면(파트장: 자기 파트 출석체크·통계 / 관리자: 전체 관리)이 열립니다. 바꾸면 로그인된 기기에도 바로 반영됩니다.'),
       h('p', { class: 'muted small' }, '시작일 이전과 탈퇴일 이후의 일정은 출석 명단과 통계에서 자동으로 제외됩니다.'),
+      !isNew && m.holds ? h('div', { class: 'card', style: 'margin:4px 0 14px' },
+        h('div', { class: 'card-title' },
+          h('b', null, '홀드 (장기 휴식)'),
+          h('span', { class: 'muted small' }, holdNow(m) ? '홀드 중' : holdNext(m) ? '홀드 예정' : '없음')),
+        holdNow(m) || holdNext(m) ? h('p', { class: 'small', style: 'margin:0 0 8px' }, holdText(holdNow(m) || holdNext(m))) : null,
+        h('button', { type: 'button', class: 'btn block', onclick: () => { close(); holdSheet(m); } },
+          m.holds.length ? '⏸ 홀드 관리' : '⏸ 홀드 등록')) : null,
       !isNew ? h('div', { class: 'card', style: 'margin:4px 0 14px' },
         h('div', { class: 'card-title' },
           h('b', null, '개인 PIN'),
@@ -1438,6 +1459,61 @@
       h('div', { class: 'btn-row' },
         !isNew ? h('button', { type: 'button', class: 'btn danger', onclick: del }, '삭제') : null,
         h('button', { type: 'submit', class: 'btn primary' }, '저장'))));
+  }
+
+  // 홀드 등록·수정·복귀 처리. edit = 수정할 홀드(없으면 새로 등록)
+  function holdSheet(m, edit = null) {
+    const cur = holdNow(m);
+    const start = h('input', { type: 'date', value: edit ? edit.start_date : today(), required: true });
+    const back = h('input', { type: 'date', value: edit && edit.return_date ? edit.return_date : '' });
+    const reason = h('input', { type: 'text', maxlength: '200', autocomplete: 'off', placeholder: '선택 사항 · 관리자만 봄', value: edit && edit.reason ? edit.reason : '' });
+    let close;
+    const send = async (fn, args, msg) => {
+      const r = await run(() => api(fn, { p_token: S.token, ...args }).then(() => true));
+      if (!r) return;
+      close();
+      toast(msg);
+      renderMembers();
+    };
+    const save = (e) => {
+      e.preventDefault();
+      if (!start.value) return toast(ERR.BAD_DATE, true);
+      if (back.value && back.value <= start.value) return toast(ERR.BAD_HOLD_DATES, true);
+      return send('gloria_hold_save', {
+        p_id: edit ? edit.id : null, p_member_id: m.id, p_start: start.value, p_return: back.value || null, p_reason: reason.value,
+      }, edit ? '홀드를 수정했습니다.' : '홀드를 등록했습니다.');
+    };
+    const comeBack = () => {
+      if (!window.confirm(`${m.name} 대원을 오늘부터 다시 출석 명단에 넣을까요?`)) return null;
+      // 오늘 시작한 홀드는 쉰 날이 없으므로 기록을 지움
+      return cur.start_date === today()
+        ? send('gloria_hold_delete', { p_id: cur.id }, '복귀 처리했습니다.')
+        : send('gloria_hold_save', { p_id: cur.id, p_member_id: m.id, p_start: cur.start_date, p_return: today(), p_reason: cur.reason }, '복귀 처리했습니다.');
+    };
+    const del = (x) => {
+      if (!window.confirm(`이 홀드 기록을 삭제할까요?\n(${holdText(x)})\n\n삭제하면 그 기간이 다시 출석 대상이 되어 출석률이 바뀝니다. 다시 나오시는 경우에는 삭제 대신 복귀일을 넣으세요.`)) return null;
+      return send('gloria_hold_delete', { p_id: x.id }, '삭제했습니다.');
+    };
+    close = openSheet(`${m.name} · 홀드`, h('div', null,
+      cur && !edit ? h('div', { class: 'card' },
+        h('div', { class: 'card-title' }, h('b', null, '지금 홀드 중'), h('span', { class: 'muted small' }, holdText(cur))),
+        h('button', { type: 'button', class: 'btn primary block', onclick: comeBack }, '오늘부터 복귀')) : null,
+      !cur || edit ? h('form', { onsubmit: save },
+        h('div', { class: 'row-2' },
+          h('label', { class: 'field' }, h('span', null, '쉬기 시작하는 날'), start),
+          h('label', { class: 'field' }, h('span', null, '다시 나오는 날'), back)),
+        h('label', { class: 'field' }, h('span', null, '사유'), reason),
+        h('p', { class: 'muted small' }, '다시 나오는 날이 미정이면 비워 두세요. 홀드 기간에는 출석 명단과 출석률에서 빠지고 자동 결석도 되지 않습니다. 다시 나오는 날부터 자동으로 명단에 돌아옵니다. 로그인과 연습곡은 그대로 쓸 수 있습니다.'),
+        m.staff_role ? h('div', { class: 'notice warn', style: 'margin:0 0 12px' }, '임원으로 지정된 대원입니다. 홀드해도 임원 권한은 그대로이니, 맡을 사람이 바뀌면 임원 지정도 바꿔 주세요.') : null,
+        h('button', { type: 'submit', class: 'btn primary block' }, edit ? '수정 저장' : '홀드 등록')) : null,
+      m.holds.length && !edit ? [h('h2', { style: 'margin-top:18px' }, '홀드 기록'),
+        h('div', { class: 'card' }, m.holds.map((x) => h('div', { class: 'list-item' },
+          h('div', { class: 'list-main' },
+            h('div', { class: 't' }, holdText(x)),
+            x.reason ? h('div', { class: 's' }, x.reason) : null),
+          h('div', { style: 'display:flex;gap:6px;flex:none' },
+            h('button', { type: 'button', class: 'btn small', onclick: () => { close(); holdSheet(m, x); } }, '수정'),
+            h('button', { type: 'button', class: 'btn small danger', onclick: () => del(x) }, '삭제')))))] : null));
   }
 
   // 개인 PIN 발급 → 결과는 이 화면에서 한 번만 보여줌(서버에는 암호화되어 저장)
@@ -1782,7 +1858,10 @@
         statusTag(e.present))),
       !d.events.length ? h('div', { class: 'empty' }, '이 기간에는 대상 일정이 없습니다.') : null);
 
-    view(h('h1', null, '내 출석 현황'), head, big, compare, monthCard, list,
+    const holdNote = d.hold ? h('div', { class: 'notice info', style: 'margin:0 0 12px' },
+      `지금은 홀드(쉬는 기간)입니다. ${holdText(d.hold)}. 이 기간은 출석률에서 빠지며, 연습곡은 그대로 볼 수 있습니다.`) : null;
+
+    view(h('h1', null, '내 출석 현황'), holdNote, head, big, compare, monthCard, list,
       h('p', { class: 'muted small' }, '출석률 = 출석 ÷ (출석 + 결석). 취소된 일정과 아직 진행되지 않은 일정은 빠집니다. 기록이 잘못되었으면 파트장에게 알려 주세요.'),
       isStaff() ? h('button', { type: 'button', class: 'btn block', onclick: () => go('account') }, '🔑 내 정보 · PIN 변경') : null);
   }

@@ -190,6 +190,19 @@ create table if not exists gloria.delegations (
 );
 create index if not exists delegations_member_idx on gloria.delegations (member_id, delegate_date);
 
+-- 홀드(장기 휴식): start_date 부터 return_date 전날까지 출석 명단·통계에서 제외. return_date = null 이면 복귀 미정
+--  기록을 지우지 않으므로 복귀 후에도 쉰 기간은 출석률에 들어가지 않음. 로그인·연습곡은 홀드 중에도 그대로 사용
+create table if not exists gloria.holds (
+  id          bigint generated always as identity primary key,
+  member_id   bigint not null references gloria.members (id) on delete cascade,
+  start_date  date not null,
+  return_date date,
+  reason      text check (reason is null or length(reason) <= 200),  -- 민감할 수 있어 관리자에게만 보냄
+  created_at  timestamptz not null default now(),
+  constraint holds_dates_chk check (return_date is null or return_date > start_date)
+);
+create index if not exists holds_member_idx on gloria.holds (member_id, start_date);
+
 -- 대원 개인 로그인 세션은 member_id 를 가짐 (role = 'member' 또는 임원 역할)
 alter table gloria.sessions
   add column if not exists member_id bigint references gloria.members (id) on delete cascade;
@@ -241,6 +254,15 @@ create or replace function gloria.kind_order(k text)
 returns int language sql immutable
 set search_path = gloria, pg_temp
 as $$ select case k when 'sunday_am' then 1 when 'sunday_pm' then 3 else 2 end $$;
+
+-- 그 날짜에 홀드 중인지 (통계에서 수만 번 불리므로 set 절 없이 두어 쿼리 안에 펼쳐지게 함)
+create or replace function gloria.on_hold(p_member_id bigint, p_date date)
+returns boolean language sql stable
+as $$
+  select exists (select 1 from gloria.holds h
+                  where h.member_id = p_member_id and h.start_date <= p_date
+                    and (h.return_date is null or h.return_date > p_date))
+$$;
 
 -- 토큰 확인 → 역할 반환
 create or replace function gloria.auth(p_token uuid)
@@ -541,7 +563,7 @@ begin
                            'is_member', true, 'must_change', v_must);
 end $$;
 
--- 본인 출석 현황 (시작일 이전·탈퇴일 이후·취소·미래 일정 제외) + 같은 파트 평균
+-- 본인 출석 현황 (시작일 이전·탈퇴일 이후·홀드 기간·취소·미래 일정 제외) + 같은 파트 평균
 create or replace function public.gloria_my_status(p_token uuid, p_from date, p_to date)
 returns json language plpgsql volatile security definer
 set search_path = gloria, pg_temp
@@ -569,6 +591,7 @@ begin
       from gloria.events e
       left join gloria.attendance a on a.event_id = e.id and a.member_id = me.id
      where not e.cancelled and e.event_date between v_from and v_to
+       and not gloria.on_hold(me.id, e.event_date)
   ), part_elig as (
     select a.present
       from gloria.events e
@@ -576,10 +599,16 @@ begin
                            and (m.end_date is null or e.event_date <= m.end_date)
       left join gloria.attendance a on a.event_id = e.id and a.member_id = m.id
      where not e.cancelled and e.event_date between v_from and v_to
+       and not gloria.on_hold(m.id, e.event_date)
   )
   select json_build_object(
     'member', json_build_object('name', me.name, 'part', me.part,
                                 'start_date', me.start_date, 'end_date', me.end_date),
+    -- 지금 홀드 중이면 기간만 알려 줌(사유는 관리자 화면에만)
+    'hold', (select json_build_object('start_date', h.start_date, 'return_date', h.return_date)
+               from gloria.holds h
+              where h.member_id = me.id and h.start_date <= gloria.today()
+                and (h.return_date is null or h.return_date > gloria.today()) limit 1),
     'from', v_from,
     'to', v_to,
     'summary', (select json_build_object(
@@ -656,6 +685,7 @@ begin
                       left join gloria.attendance a on a.event_id = e.id and a.member_id = m.id
                      where m.start_date <= e.event_date
                        and (m.end_date is null or m.end_date >= e.event_date)
+                       and not gloria.on_hold(m.id, e.event_date)
                        and (v_part is null or m.part = v_part)
                      group by m.part
                   ) c) as parts
@@ -694,6 +724,7 @@ begin
         left join gloria.attendance a on a.event_id = ev.id and a.member_id = m.id
        where m.start_date <= ev.event_date
          and (m.end_date is null or m.end_date >= ev.event_date)
+         and not gloria.on_hold(m.id, ev.event_date)
          and (v_part is null or m.part = v_part)
     ), '[]'::json));
 end $$;
@@ -737,6 +768,13 @@ begin
     end if;
 
     v_present := case jsonb_typeof(it -> 'present') when 'boolean' then (it ->> 'present')::boolean else null end;
+    if gloria.on_hold(m.id, ev.event_date) then
+      -- 홀드 등록 전에 열어 둔 화면에서 온 자동 결석은 조용히 건너뛰고, 출석은 알려 줌
+      if v_present then
+        raise exception 'MEMBER_ON_HOLD';
+      end if;
+      continue;
+    end if;
     if v_present is null then
       delete from gloria.attendance where event_id = ev.id and member_id = m.id;
     else
@@ -835,6 +873,9 @@ begin
   if m.start_date > p_date or (m.end_date is not null and m.end_date < p_date) then
     raise exception 'NOT_ACTIVE_MEMBER';
   end if;
+  if gloria.on_hold(m.id, p_date) then
+    raise exception 'MEMBER_ON_HOLD';
+  end if;
   if not exists (select 1 from gloria.member_pins where member_id = m.id) then
     raise exception 'NO_MEMBER_PIN';
   end if;
@@ -929,6 +970,7 @@ begin
        where m.part = p_part
          and m.start_date <= ev.event_date
          and (m.end_date is null or m.end_date >= ev.event_date)
+         and not gloria.on_hold(m.id, ev.event_date)
     ), '[]'::json));
 end $$;
 
@@ -943,7 +985,7 @@ begin
     'proxy:' || (select name from gloria.members where id = v_id));
 end $$;
 
--- 출석률 통계 (개인별·파트별·월별). 시작일 이전·탈퇴일 이후·취소된 일정·미래 일정은 제외
+-- 출석률 통계 (개인별·파트별·월별). 시작일 이전·탈퇴일 이후·홀드 기간·취소된 일정·미래 일정은 제외
 create or replace function public.gloria_stats(p_token uuid, p_from date, p_to date, p_part text)
 returns json language plpgsql volatile security definer
 set search_path = gloria, pg_temp
@@ -969,7 +1011,8 @@ begin
       from gloria.members m
       join ev on ev.event_date >= m.start_date and (m.end_date is null or ev.event_date <= m.end_date)
       left join gloria.attendance a on a.event_id = ev.id and a.member_id = m.id
-     where v_part is null or m.part = v_part
+     where (v_part is null or m.part = v_part)
+       and not gloria.on_hold(m.id, ev.event_date)
   )
   select json_build_object(
     'from', p_from,
@@ -1292,7 +1335,12 @@ begin
                                       'end_date', m.end_date, 'memo', m.memo, 'staff_role', m.staff_role,
                                       'has_pin', exists (select 1 from gloria.member_pins p where p.member_id = m.id),
                                       'must_change', exists (select 1 from gloria.member_pins p
-                                                              where p.member_id = m.id and p.must_change))
+                                                              where p.member_id = m.id and p.must_change),
+                                      'holds', coalesce((
+                                        select json_agg(json_build_object('id', h.id, 'start_date', h.start_date,
+                                                                          'return_date', h.return_date, 'reason', h.reason)
+                                                        order by h.start_date desc)
+                                          from gloria.holds h where h.member_id = m.id), '[]'::json))
                     order by gloria.part_order(m.part), m.name, m.id)
       from gloria.members m), '[]'::json);
 end $$;
@@ -1407,6 +1455,58 @@ as $$
 begin
   perform gloria.auth_admin(p_token);
   delete from gloria.members where id = p_id;
+end $$;
+
+-- 홀드 등록(p_id = null)·수정. p_return = 다시 나오는 날(미정이면 null)
+create or replace function public.gloria_hold_save(
+  p_token uuid, p_id bigint, p_member_id bigint, p_start date, p_return date, p_reason text)
+returns json language plpgsql volatile security definer
+set search_path = gloria, pg_temp
+as $$
+declare
+  v_id bigint;
+begin
+  perform gloria.auth_admin(p_token);
+  if p_start is null then
+    raise exception 'BAD_DATE';
+  end if;
+  if p_return is not null and p_return <= p_start then
+    raise exception 'BAD_HOLD_DATES';
+  end if;
+  -- 같은 대원의 홀드가 동시에 저장되어 겹치지 않도록 대원 행을 잠금
+  perform 1 from gloria.members where id = p_member_id for update;
+  if not found then
+    raise exception 'NO_MEMBER';
+  end if;
+  if exists (select 1 from gloria.holds h
+              where h.member_id = p_member_id and h.id is distinct from p_id
+                and daterange(h.start_date, h.return_date) && daterange(p_start, p_return)) then
+    raise exception 'HOLD_OVERLAP';
+  end if;
+  if p_id is null then
+    insert into gloria.holds (member_id, start_date, return_date, reason)
+    values (p_member_id, p_start, p_return, nullif(btrim(p_reason), ''))
+    returning id into v_id;
+  else
+    update gloria.holds
+       set start_date = p_start, return_date = p_return, reason = nullif(btrim(p_reason), '')
+     where id = p_id and member_id = p_member_id
+    returning id into v_id;
+    if v_id is null then
+      raise exception 'NO_HOLD';
+    end if;
+  end if;
+  return json_build_object('id', v_id);
+end $$;
+
+-- 홀드 기록 삭제(잘못 등록한 경우). 삭제하면 그 기간이 다시 출석 대상이 됨
+create or replace function public.gloria_hold_delete(p_token uuid, p_id bigint)
+returns void language plpgsql volatile security definer
+set search_path = gloria, pg_temp
+as $$
+begin
+  perform gloria.auth_admin(p_token);
+  delete from gloria.holds where id = p_id;
 end $$;
 
 -- 일괄 등록: p_rows = [{"name":"홍길동","part":"tenor","start_date":"2026-01-01"}, ...]

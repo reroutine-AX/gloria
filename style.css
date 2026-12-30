@@ -318,6 +318,7 @@ tr.total td { font-weight: 700; }
 .tag.ok { background: var(--ok-soft); color: var(--ok); }
 .tag.absent { background: var(--bad-soft); color: var(--bad); }
 .tag.part { background: var(--primary-soft); color: var(--primary); }
+.tag.hold { background: var(--warn-soft); color: var(--warn); }
 .cancelled .t { text-decoration: line-through; color: var(--muted); }
 
 .month-nav { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }

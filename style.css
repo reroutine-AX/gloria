@@ -205,7 +205,7 @@ body.no-scroll { overflow: hidden; }
 .counter div { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 8px; text-align: center; }
 .counter b { display: block; font-size: 22px; }
 .counter .c-ok b { color: var(--ok); }
-.counter .c-bad b { color: var(--bad); }
+.counter .c-bad b { color: var(--muted); }
 
 .roster { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 /* 가로로 돌리거나 넓은 화면이면 4열 */
@@ -241,12 +241,12 @@ body.no-scroll { overflow: hidden; }
 .legend span { display: inline-flex; align-items: center; gap: 6px; }
 .legend .sw { display: inline-block; width: 20px; height: 20px; border-radius: 5px; border: 2px solid var(--line); }
 .legend .sw.p { background: var(--ok); border-color: var(--ok); }
-.legend .sw.a { background: var(--bad-soft); border-color: var(--bad); }
+.legend .sw.a { background: var(--card); }
 .tile-state { font-size: 13px; color: var(--muted); }
 .member-tile.p { background: var(--ok); border-color: var(--ok); color: #fff; }
-.member-tile.a { background: var(--bad-soft); border-color: var(--bad); color: var(--bad); }
+/* 결석은 기본 상태라 눈에 띄지 않는 바탕색(출석만 초록으로 강조) */
+.member-tile.a { background: var(--card); border-color: var(--line); color: var(--text); }
 .member-tile.p .tile-state { color: rgba(255,255,255,.92); font-weight: 600; }
-.member-tile.a .tile-state { color: var(--bad); font-weight: 600; }
 @media (prefers-color-scheme: dark) {
   .member-tile.p { color: #11131b; }
   .member-tile.p .tile-state { color: rgba(17,19,27,.85); }

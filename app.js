@@ -618,7 +618,7 @@
       h('span', null, h('i', { class: 'sw p' }), '출석'),
       h('span', null, h('i', { class: 'sw a' }), '결석')) : null;
     const startHint = editable && untouched
-      ? h('div', { class: 'notice info', style: 'margin:0 0 10px' }, '온 사람의 이름만 누르세요(초록 = 출석). 누르지 않은 사람은 모두 결석(빨강)입니다.')
+      ? h('div', { class: 'notice info', style: 'margin:0 0 10px' }, '온 사람의 이름만 누르세요(초록 = 출석). 누르지 않은 사람은 모두 결석입니다.')
       : null;
 
     const list = h('div', { class: 'roster' });
@@ -629,7 +629,7 @@
         lastPart = m.part;
       }
       const v = currentValue(m);
-      // 이름 칸 전체가 버튼: 결석(빨강) ↔ 출석(초록)
+      // 이름 칸 전체가 버튼: 결석 ↔ 출석(초록)
       const st = !countable ? '' : v === true ? 'p' : 'a';
       list.append(h('button', {
         type: 'button', class: `member-tile ${st}` + (S.draft.has(m.id) ? ' changed' : ''), disabled: !editable,
@@ -645,7 +645,7 @@
 
     const title = proxy ? `대리 체크 · ${PART_NAME[S.proxyPart]}` : isAdmin ? '출석 체크 · 현황' : `출석 체크 · ${PART_NAME[S.role]}`;
     view(h('h1', null, title), totalBox, head, parts, expiredNote, counter, startHint, bulk, legend, list,
-      editable ? h('p', { class: 'muted small' }, '이름을 누르면 출석(초록), 한 번 더 누르면 결석(빨강)으로 바뀌고 즉시 자동 저장됩니다.') : null,
+      editable ? h('p', { class: 'muted small' }, '이름을 누르면 출석(초록), 한 번 더 누르면 결석으로 바뀌고 즉시 자동 저장됩니다.') : null,
       saveBar);
   }
 

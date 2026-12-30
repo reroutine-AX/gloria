@@ -8,13 +8,13 @@
 
 ## ① Supabase에 gloria 스키마 만들기
 
-기존 Supabase 프로젝트(`cumnaybyloppdwftvzcf`) 안에 **`gloria` 전용 스키마**를 만들어 사용합니다.
-같은 프로젝트의 다른 데이터와 섞이지 않고, 새 프로젝트를 만들 필요도 없습니다.
+Supabase 프로젝트 **2_YS-Project2**(`evxlhhabkwaanyxsqwht`) 안에 **`gloria` 전용 스키마**를 만들어 사용합니다.
+같은 프로젝트의 다른 데이터와 섞이지 않습니다.
 
-1. <https://supabase.com/dashboard/project/cumnaybyloppdwftvzcf/sql/new> (SQL Editor) 접속
+1. <https://supabase.com/dashboard/project/evxlhhabkwaanyxsqwht/sql/new> (SQL Editor) 접속
 2. 저장소의 [`supabase/schema.sql`](../supabase/schema.sql) 내용을 **전부 복사해 붙여넣고 Run**
    - "Success. No rows returned" 가 나오면 성공입니다.
-   - 실행하면 `gloria` 스키마(테이블 7개 + 내부 함수)와, 웹앱이 호출하는 `public.gloria_*` 함수 17개가 만들어집니다.
+   - 실행하면 `gloria` 스키마(테이블 13개 + 내부 함수)와, 웹앱이 호출하는 `public.gloria_*` 함수 37개가 만들어집니다.
    - 나중에 앱을 업데이트할 때도 같은 파일을 다시 실행하면 됩니다(기존 데이터 유지).
 3. **Data API 설정(Exposed schemas)에 `gloria`를 추가할 필요는 없습니다.** 추가하지 않는 편이 더 안전합니다.
    (웹앱은 `public.gloria_*` 함수만 호출하고, 그 함수가 서버 안에서 gloria 스키마의 데이터를 다룹니다.)
@@ -46,13 +46,13 @@ select gloria.set_pin('admin', '여기에_관리자PIN');
 
 1. Supabase 대시보드 → **Project Settings → API Keys** (또는 Data API)
 2. 다음 두 값을 복사합니다.
-   - **Project URL**: `https://cumnaybyloppdwftvzcf.supabase.co` (config.js에 이미 입력해 둠)
+   - **Project URL**: `https://evxlhhabkwaanyxsqwht.supabase.co` (config.js에 이미 입력해 둠)
    - **Publishable key** (`sb_publishable_…`) — 없으면 Legacy 탭의 **anon public** 키
-3. 저장소의 [`config.js`](../config.js) 를 열어 **SUPABASE_ANON_KEY** 만 입력 후 커밋합니다.
+3. 저장소의 [`config.js`](../config.js) 를 열어 두 값을 입력하고 커밋합니다. (현재 프로젝트 값은 이미 입력되어 있음)
 
 ```js
 window.GLORIA_CONFIG = {
-  SUPABASE_URL: 'https://cumnaybyloppdwftvzcf.supabase.co',
+  SUPABASE_URL: 'https://evxlhhabkwaanyxsqwht.supabase.co',
   SUPABASE_ANON_KEY: 'sb_publishable_xxxxxxxx',
 };
 ```
@@ -139,7 +139,7 @@ Supabase 무료 요금제는 **약 1주일 동안 사용이 없으면 프로젝�
 3일마다 서버에 가벼운 요청을 보내도록 해 두었습니다. 사용하려면:
 
 1. GitHub 저장소 → **Settings → Secrets and variables → Actions → New repository secret**
-2. 두 개 등록: `SUPABASE_URL`, `SUPABASE_ANON_KEY` (③과 같은 값)
+2. 두 개 등록: `SUPABASE_URL`, `SUPABASE_ANON_KEY` (③과 같은 값. 프로젝트를 옮기면 여기도 바꿔야 합니다)
 3. **Actions 탭**에서 워크플로가 활성화되어 있는지 확인
 
 일시정지되더라도 Supabase 대시보드에서 **Restore**를 누르면 데이터 그대로 복구됩니다.

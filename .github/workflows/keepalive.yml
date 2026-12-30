@@ -21,10 +21,14 @@ jobs:
             exit 0
           fi
           # 존재하지 않는 토큰으로 호출 → AUTH_REQUIRED 응답(정상). 데이터베이스가 깨어 있게 하는 것이 목적.
-          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+          code=$(curl -s -o /tmp/body -w '%{http_code}' -X POST \
             "${SUPABASE_URL%/}/rest/v1/rpc/gloria_me" \
             -H "apikey: $SUPABASE_ANON_KEY" \
             -H "Content-Type: application/json" \
             -d '{"p_token":"00000000-0000-0000-0000-000000000000"}')
           echo "HTTP $code"
-          if [ "$code" -ge 500 ]; then exit 1; fi
+          # AUTH_REQUIRED 가 아니면 주소·키가 틀렸거나 schema.sql 이 설치되지 않은 것 → 실패로 표시
+          if ! grep -q AUTH_REQUIRED /tmp/body; then
+            echo "::error::앱 함수의 응답이 아닙니다. SUPABASE_URL / SUPABASE_ANON_KEY 시크릿과 schema.sql 설치 여부를 확인하세요."
+            exit 1
+          fi

@@ -373,7 +373,7 @@
   function renderNotConfigured() {
     view(h('div', { class: 'login' },
       h('div', { class: 'login-head' },
-        h('div', { class: 'login-logo', 'aria-hidden': 'true' }, '♪'),
+        h('img', { class: 'login-logo', src: 'icons/icon.svg', alt: '' }),
         h('h1', null, '글로리아 출석')),
       h('div', { class: 'card' },
         h('h2', null, '서버 연결 설정이 필요합니다'),
@@ -416,7 +416,7 @@
 
     view(h('div', { class: 'login' },
       h('div', { class: 'login-head' },
-        h('div', { class: 'login-logo', 'aria-hidden': 'true' }, '♪'),
+        h('img', { class: 'login-logo', src: 'icons/icon.svg', alt: '' }),
         h('h1', null, '글로리아 찬양대'),
         h('div', { class: 'muted' }, '세한교회 · 출석체크')),
       h('form', { class: 'card', onsubmit: submit },

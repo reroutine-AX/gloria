@@ -63,11 +63,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
   border-bottom: 1px solid var(--line);
 }
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; }
-.brand-mark {
-  display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 8px;
-  background: var(--primary); color: #fff; font-size: 16px;
-}
-@media (prefers-color-scheme: dark) { .brand-mark { color: #11131b; } }
+.brand-mark { display: block; width: 32px; height: 32px; }
 .who { display: flex; align-items: center; gap: 8px; }
 .role-badge {
   font-size: 13px; font-weight: 600; padding: 3px 10px; border-radius: 999px;
@@ -180,11 +176,7 @@ body.no-scroll { overflow: hidden; }
 /* ---------- 로그인 ---------- */
 .login { max-width: 420px; margin: 6vh auto 0; }
 .login-head { text-align: center; margin-bottom: 22px; }
-.login-logo {
-  width: 72px; height: 72px; margin: 0 auto 12px; border-radius: 20px; display: grid; place-items: center;
-  background: var(--primary); color: #fff; font-size: 38px;
-}
-@media (prefers-color-scheme: dark) { .login-logo { color: #11131b; } }
+.login-logo { display: block; width: 88px; height: 88px; margin: 0 auto 12px; }
 .login-head h1 { margin: 0; }
 .pin-input { text-align: center; font-size: 24px; letter-spacing: 8px; }
 

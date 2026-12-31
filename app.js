@@ -368,13 +368,25 @@
     $('#app').replaceChildren(...children.flat().filter(Boolean));
   }
 
+  // keep(이미 화면에 있는 요소)는 그대로 두고 그 위·아래만 새로 그림.
+  // 위쪽 높이가 달라져도 keep 이 화면에서 같은 자리에 보이도록 스크롤을 맞춤
+  function viewAround(keep, before, after) {
+    const app = $('#app');
+    const top = keep.getBoundingClientRect().top;
+    for (const el of [...app.childNodes]) if (el !== keep) el.remove();
+    keep.before(...before.flat().filter(Boolean));
+    keep.after(...after.flat().filter(Boolean));
+    const moved = keep.getBoundingClientRect().top - top;
+    if (moved) window.scrollBy(0, moved);
+  }
+
   // ------------------------------------------------------------------
   // 설정 안 됨 / 로그인
   // ------------------------------------------------------------------
   function renderNotConfigured() {
     view(h('div', { class: 'login' },
       h('div', { class: 'login-head' },
-        h('img', { class: 'login-logo', src: 'icons/icon.svg?v=35', alt: '' }),
+        h('img', { class: 'login-logo', src: 'icons/icon.svg?v=36', alt: '' }),
         h('h1', null, '글로리아 출석')),
       h('div', { class: 'card' },
         h('h2', null, '서버 연결 설정이 필요합니다'),
@@ -417,7 +429,7 @@
 
     view(h('div', { class: 'login' },
       h('div', { class: 'login-head' },
-        h('img', { class: 'login-logo', src: 'icons/icon.svg?v=35', alt: '' }),
+        h('img', { class: 'login-logo', src: 'icons/icon.svg?v=36', alt: '' }),
         h('h1', null, '글로리아 찬양대'),
         h('div', { class: 'muted' }, '세한교회 · 출석체크')),
       h('form', { class: 'card', onsubmit: submit },
@@ -654,36 +666,48 @@
     const legend = members.length && countable ? h('div', { class: 'legend', 'aria-hidden': 'true' },
       h('span', null, h('i', { class: 'sw p' }), '출석'),
       h('span', null, h('i', { class: 'sw a' }), '결석')) : null;
-    const startHint = editable && untouched
+    // 첫 이름을 누르는 순간 안내가 사라지면 명단이 위로 밀리므로, 이 명단을 보는 동안은 계속 둠
+    if (editable && untouched) roster.showHint = true;
+    const startHint = editable && roster.showHint
       ? h('div', { class: 'notice info', style: 'margin:0 0 10px' }, '온 사람의 이름만 누르세요(초록 = 출석). 누르지 않은 사람은 모두 결석입니다.')
       : null;
 
-    const list = h('div', { class: 'roster' });
-    let lastPart = null;
-    for (const m of members) {
-      if (isAdmin && !S.part && m.part !== lastPart) {
-        list.append(h('div', { class: 'roster-part' }, PART_NAME[m.part]));
-        lastPart = m.part;
+    // 같은 명단이면 이름 칸을 새로 만들지 않고 색만 바꿈(다시 만들면 화면이 튐)
+    const reuse = !!(roster && roster.list && roster.list.isConnected);
+    if (roster && !reuse) {
+      roster.list = h('div', { class: 'roster' });
+      roster.tiles = new Map();
+      let lastPart = null;
+      for (const m of members) {
+        if (showAll && m.part !== lastPart) {
+          roster.list.append(h('div', { class: 'roster-part' }, PART_NAME[m.part]));
+          lastPart = m.part;
+        }
+        // 이름 칸 전체가 버튼: 결석 ↔ 출석(초록)
+        const tile = h('button', { type: 'button', disabled: !editable, onclick: () => tap(m, currentValue(m) !== true) },
+          h('span', { class: 'tile-name' }, m.name));
+        roster.tiles.set(m, tile);
+        roster.list.append(tile);
       }
-      const v = currentValue(m);
-      // 이름 칸 전체가 버튼: 결석 ↔ 출석(초록)
-      const st = !countable ? '' : v === true ? 'p' : 'a';
-      list.append(h('button', {
-        type: 'button', class: `member-tile ${st}` + (S.draft.has(m.id) ? ' changed' : ''), disabled: !editable,
-        'aria-pressed': v === true ? 'true' : 'false',
-        'aria-label': countable ? `${m.name} ${v === true ? '출석' : '결석'}` : m.name,
-        onclick: () => tap(m, v !== true),
-      },
-        h('span', { class: 'tile-name' }, m.name)));
+      if (!members.length) roster.list.append(h('div', { class: 'empty' }, '이 날짜에 활동 중인 대원이 없습니다.'));
     }
-    if (!members.length) list.append(h('div', { class: 'empty' }, '이 날짜에 활동 중인 대원이 없습니다.'));
+    for (const m of members) {
+      const on = currentValue(m) === true;
+      const tile = roster.tiles.get(m);
+      tile.className = `member-tile ${!countable ? '' : on ? 'p' : 'a'}` + (S.draft.has(m.id) ? ' changed' : '');
+      tile.setAttribute('aria-pressed', on ? 'true' : 'false');
+      tile.setAttribute('aria-label', countable ? `${m.name} ${on ? '출석' : '결석'}` : m.name);
+    }
+    const list = roster ? roster.list : h('div', { class: 'roster' }, h('div', { class: 'empty' }, '이 날짜에 활동 중인 대원이 없습니다.'));
 
     const saveBar = editable ? saveStatusBar() : null;
 
     const title = proxy ? `대리 체크 · ${PART_NAME[S.proxyPart]}` : isAdmin ? '출석 체크 · 현황' : `출석 체크 · ${PART_NAME[S.role]}`;
-    view(h('h1', null, title), totalBox, head, parts, expiredNote, counter, startHint, bulk, legend, list,
+    const before = [h('h1', null, title), totalBox, head, parts, expiredNote, counter, startHint, bulk, legend];
+    const after = [
       editable ? h('p', { class: 'muted small' }, '이름을 누르면 출석(초록), 한 번 더 누르면 결석으로 바뀌고 즉시 자동 저장됩니다.') : null,
-      saveBar);
+      saveBar];
+    if (reuse) viewAround(list, before, after); else view(...before, list, ...after);
   }
 
   function setDraft(m, val) {

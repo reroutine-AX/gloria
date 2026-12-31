@@ -943,7 +943,9 @@
   // ------------------------------------------------------------------
   // 연습곡 (찬양곡집 · 찬송가 · 유튜브 음원)
   // ------------------------------------------------------------------
-  const songTitle = (x) => (x.hymn_no ? `찬송가 ${x.hymn_no}장` : x.songbook || '');
+  const songBook = (x) => (x.hymn_no ? `찬송가 ${x.hymn_no}장` : x.songbook || '');
+  // 찬양 제목이 있으면 제목, 없으면(예전에 넣은 곡) 곡집 이름
+  const songTitle = (x) => x.title || songBook(x);
 
   // 유빌라테 온라인연습실 주소면 https 주소를, 아니면 null
   function jubilUrl(url) {
@@ -1160,6 +1162,7 @@
         const partUrls = Object.entries(x.urls || {});
         const mine = myPart && x.urls && x.urls[myPart];
         return h('div', { class: 'song' },
+          x.title ? h('div', { class: 'song-book' }, songBook(x)) : null,
           h('div', { class: 'song-title' }, songTitle(x)),
           x.note ? h('div', { class: 'song-note' }, x.note) : null,
           h('div', { class: 'song-links' },
@@ -1191,11 +1194,11 @@
     const notes = opt.notes.filter((n) => n.active);
     const items = ev.songs.length
       ? ev.songs.map((x) => ({
-        songbook_id: x.songbook_id, hymn_no: x.hymn_no,
+        songbook_id: x.songbook_id, title: x.title || '', hymn_no: x.hymn_no,
         tokens: x.note ? x.note.split(/\s*,\s*/).filter(Boolean) : [],
         url_all: x.url_all || '', urls: { ...(x.urls || {}) }, showParts: Object.keys(x.urls || {}).length > 0,
       }))
-      : [{ songbook_id: null, hymn_no: null, tokens: [], url_all: '', urls: {}, showParts: false, isHymn: false }];
+      : [{ songbook_id: null, title: '', hymn_no: null, tokens: [], url_all: '', urls: {}, showParts: false, isHymn: false }];
     for (const it of items) it.isHymn = !!it.hymn_no;
     const box = h('div');
     let close;
@@ -1247,9 +1250,16 @@
 
         return h('div', { class: 'card song-edit' },
           h('div', { class: 'card-title' }, h('b', null, `곡 ${idx + 1}`),
-            items.length > 1 || it.songbook_id || it.isHymn
+            items.length > 1 || it.songbook_id || it.isHymn || it.title
               ? h('button', { type: 'button', class: 'btn small danger', onclick: () => { items.splice(idx, 1); draw(); } }, '삭제') : null),
           h('label', { class: 'field' }, h('span', null, '찬양곡집 / 찬송가'), sel),
+          h('label', { class: 'field' }, h('span', null, '찬양 제목'),
+            // 서버에 제목 칸이 아직 없으면(SQL 실행 전) 입력해도 저장되지 않으므로 막아 둠
+            h('input', {
+              type: 'text', maxlength: '60', value: it.title, autocomplete: 'off', disabled: !opt.song_title,
+              placeholder: opt.song_title ? '예: 주님의 은혜' : 'DB 업데이트(SQL 실행) 후 쓸 수 있습니다',
+              oninput: (e) => { it.title = e.target.value; },
+            })),
           hymn,
           h('label', { class: 'field' }, h('span', null, '음원 주소 (전체) · 유튜브 또는 유빌라테'),
             urlInput(it.url_all, 'https://youtu.be/…', (v) => { it.url_all = v; })),
@@ -1258,7 +1268,7 @@
               urlInput(it.urls[k], 'https://youtu.be/…', (v) => { it.urls[k] = v; })))
             : h('button', { type: 'button', class: 'btn small', onclick: () => { it.showParts = true; draw(); } }, '+ 파트별 음원 추가'));
       }),
-      h('button', { type: 'button', class: 'btn block', style: 'margin-bottom:12px', onclick: () => { items.push({ songbook_id: null, hymn_no: null, tokens: [], url_all: '', urls: {}, showParts: false, isHymn: false }); draw(); } }, '+ 곡 추가'),
+      h('button', { type: 'button', class: 'btn block', style: 'margin-bottom:12px', onclick: () => { items.push({ songbook_id: null, title: '', hymn_no: null, tokens: [], url_all: '', urls: {}, showParts: false, isHymn: false }); draw(); } }, '+ 곡 추가'),
       h('button', { type: 'button', class: 'btn primary block', onclick: save }, '저장'));
     };
 
@@ -1271,13 +1281,13 @@
           return toast(`곡 ${i + 1}: 주소를 확인하세요. 유튜브 영상(재생목록) 또는 유빌라테 온라인연습실 주소만 열 수 있습니다.`, true);
         }
         if (!it.isHymn && !it.songbook_id) {
-          if (!it.url_all && !Object.values(it.urls).some(Boolean)) continue; // 빈 곡은 무시
+          if (!it.title.trim() && !it.url_all && !Object.values(it.urls).some(Boolean)) continue; // 빈 곡은 무시
           return toast(`곡 ${i + 1}: 곡집 또는 찬송가를 고르세요.`, true);
         }
         if (it.isHymn && !it.hymn_no) return toast(`곡 ${i + 1}: 찬송가 장수를 입력하세요.`, true);
         out.push({
           ...(it.isHymn ? { hymn_no: it.hymn_no, note: it.tokens.join(', ') } : { songbook_id: it.songbook_id }),
-          url_all: it.url_all, urls: it.urls,
+          title: it.title.trim(), url_all: it.url_all, urls: it.urls,
         });
       }
       const r = await run(() => api('gloria_event_songs_save', { p_token: S.token, p_event_id: ev.id, p_items: out }));
@@ -1295,10 +1305,10 @@
       const before = (idx >= 0 ? d.events.slice(0, idx) : d.events.filter((e) => e.event_date < ev.event_date));
       const src = before.reverse().find((e) => e.songs.length && !e.cancelled);
       if (!src) return toast('가져올 지난 연습곡이 없습니다.', true);
-      const filled = items.some((it) => it.isHymn || it.songbook_id || it.url_all);
+      const filled = items.some((it) => it.isHymn || it.songbook_id || it.title || it.url_all);
       if (!window.confirm(`${fmtDate(src.event_date)} ${src.title}의 연습곡 ${src.songs.length}개를 가져올까요?` + (filled ? '\n지금 입력한 내용은 바뀝니다.' : ''))) return;
       items.splice(0, items.length, ...src.songs.map((x) => ({
-        songbook_id: x.songbook_id, hymn_no: x.hymn_no, isHymn: !!x.hymn_no,
+        songbook_id: x.songbook_id, title: x.title || '', hymn_no: x.hymn_no, isHymn: !!x.hymn_no,
         tokens: x.note ? x.note.split(/\s*,\s*/).filter(Boolean) : [],
         url_all: x.url_all || '', urls: { ...(x.urls || {}) }, showParts: Object.keys(x.urls || {}).length > 0,
       })));

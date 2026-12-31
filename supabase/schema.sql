@@ -171,6 +171,9 @@ create table if not exists gloria.event_songs (
   check ((songbook_id is null) <> (hymn_no is null))
 );
 create index if not exists event_songs_event_idx on gloria.event_songs (event_id, sort);
+-- 찬양 제목(선택). 비어 있으면 화면에 곡집 이름을 크게 보여 줌
+alter table gloria.event_songs
+  add column if not exists title text check (length(title) <= 60);
 
 -- 연습 기록: 대원이 앱 안에서 음원(악보) 영상을 연 횟수와 시간
 --  open_seconds = 창을 열어 둔 시간(화면이 켜져 있을 때만), play_seconds = 실제 재생 시간(유튜브가 알려줄 때)
@@ -1172,6 +1175,7 @@ as $$
 begin
   perform gloria.auth(p_token);
   return json_build_object(
+    'song_title', true,   -- 화면에서 '찬양 제목' 칸을 켜는 표시
     'songbooks', coalesce((select json_agg(json_build_object('id', id, 'name', name, 'active', active)
                                            order by active desc, created_at desc, id desc)
                              from gloria.songbooks), '[]'::json),
@@ -1219,7 +1223,7 @@ exception when unique_violation then
   raise exception 'DUPLICATE_NAME';
 end $$;
 
--- 일정의 연습곡 전체 저장(교체): p_items = [{"songbook_id":1} | {"hymn_no":100,"note":"1절, 2절"}, + url_all, urls{soprano..}]
+-- 일정의 연습곡 전체 저장(교체): p_items = [{"songbook_id":1} | {"hymn_no":100,"note":"1절, 2절"}, + title, url_all, urls{soprano..}]
 create or replace function public.gloria_event_songs_save(p_token uuid, p_event_id bigint, p_items jsonb)
 returns json language plpgsql volatile security definer
 set search_path = gloria, pg_temp
@@ -1238,10 +1242,11 @@ begin
   delete from gloria.event_songs where event_id = p_event_id;
   for it in select * from jsonb_array_elements(p_items) loop
     i := i + 1;
-    insert into gloria.event_songs (event_id, sort, songbook_id, hymn_no, note,
+    insert into gloria.event_songs (event_id, sort, songbook_id, title, hymn_no, note,
                                     url_all, url_soprano, url_alto, url_tenor, url_bass)
     values (p_event_id, i,
             nullif(it ->> 'songbook_id', '')::bigint,
+            nullif(btrim(coalesce(it ->> 'title', '')), ''),
             nullif(it ->> 'hymn_no', '')::int,
             nullif(btrim(coalesce(it ->> 'note', '')), ''),
             gloria.clean_url(it ->> 'url_all'),
@@ -1282,7 +1287,7 @@ begin
                'id', e.id, 'event_date', e.event_date, 'kind', e.kind, 'title', e.title, 'cancelled', e.cancelled,
                'songs', coalesce((
                  select json_agg(json_build_object(
-                          'songbook_id', es.songbook_id, 'songbook', sb.name, 'hymn_no', es.hymn_no, 'note', es.note,
+                          'songbook_id', es.songbook_id, 'songbook', sb.name, 'title', es.title, 'hymn_no', es.hymn_no, 'note', es.note,
                           'url_all', es.url_all,
                           'urls', json_strip_nulls(json_build_object('soprano', es.url_soprano, 'alto', es.url_alto,
                                                                      'tenor', es.url_tenor, 'bass', es.url_bass)))

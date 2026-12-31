@@ -133,7 +133,8 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--primary); o
 /* ---------- 연습곡 ---------- */
 .song { padding: 12px 0; border-top: 1px solid var(--line); }
 .song:first-of-type { border-top: 0; padding-top: 4px; }
-.song-title { font-size: 22px; font-weight: 800; }
+.song-book { font-size: 14px; color: var(--muted); font-weight: 600; }
+.song-title { font-size: 24px; font-weight: 800; line-height: 1.3; overflow-wrap: anywhere; }
 .song-note { margin-top: 2px; font-size: 16px; color: var(--muted); font-weight: 600; }
 .song-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .song-links:empty { display: none; }

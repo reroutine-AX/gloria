@@ -911,7 +911,7 @@ begin
   raise exception 'FORBIDDEN';
 end $$;
 
--- 대리 지정 목록(오늘 이후) + 지정 가능한 대원(개인 PIN이 있는 활동 대원)
+-- 대리 지정 목록(오늘 이후) + 지정 가능한 대원(개인 PIN이 있는 활동 대원, 파트장에게는 자기 파트만)
 create or replace function public.gloria_delegations(p_token uuid)
 returns json language plpgsql stable security definer
 set search_path = gloria, pg_temp
@@ -933,6 +933,8 @@ begin
                       order by gloria.part_order(m.part), m.name, m.id)
         from gloria.members m
        where (m.end_date is null or m.end_date >= gloria.today())
+         and gloria.takes_attendance(m.part)
+         and (v_part is null or m.part = v_part)
          and exists (select 1 from gloria.member_pins p where p.member_id = m.id)), '[]'::json));
 end $$;
 
@@ -952,6 +954,10 @@ begin
   select * into m from gloria.members where id = p_member_id;
   if not found then
     raise exception 'NO_MEMBER';
+  end if;
+  -- 대리인은 그 파트 대원만 지정할 수 있음
+  if m.part <> p_part then
+    raise exception 'OTHER_PART_MEMBER';
   end if;
   if m.start_date > p_date or (m.end_date is not null and m.end_date < p_date) then
     raise exception 'NOT_ACTIVE_MEMBER';

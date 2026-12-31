@@ -63,6 +63,7 @@
     DUPLICATE_NAME: '이미 있는 이름입니다.',
     NO_DELEGATION: '오늘 이 파트의 대리 체크 권한이 없습니다.',
     NO_MEMBER_PIN: '개인 PIN이 없는 대원은 대리인으로 지정할 수 없습니다.',
+    OTHER_PART_MEMBER: '대리인은 같은 파트 대원만 지정할 수 있습니다.',
   };
   // 초기 PIN 지정 실패 사유(짧게)
   const PIN_FAIL = {
@@ -373,7 +374,7 @@
   function renderNotConfigured() {
     view(h('div', { class: 'login' },
       h('div', { class: 'login-head' },
-        h('img', { class: 'login-logo', src: 'icons/icon.svg?v=34', alt: '' }),
+        h('img', { class: 'login-logo', src: 'icons/icon.svg?v=35', alt: '' }),
         h('h1', null, '글로리아 출석')),
       h('div', { class: 'card' },
         h('h2', null, '서버 연결 설정이 필요합니다'),
@@ -416,7 +417,7 @@
 
     view(h('div', { class: 'login' },
       h('div', { class: 'login-head' },
-        h('img', { class: 'login-logo', src: 'icons/icon.svg?v=34', alt: '' }),
+        h('img', { class: 'login-logo', src: 'icons/icon.svg?v=35', alt: '' }),
         h('h1', null, '글로리아 찬양대'),
         h('div', { class: 'muted' }, '세한교회 · 출석체크')),
       h('form', { class: 'card', onsubmit: submit },
@@ -727,15 +728,16 @@
       : null;
     const myPart = () => (isAdmin ? part.value : S.role);
     const who = h('select');
+    const noOne = h('div', { class: 'notice warn', style: 'margin:0 0 10px' });
     const fillWho = () => {
-      // 같은 파트 대원을 위에, 그 외 대원은 아래에
+      // 대리인은 그 파트 대원만 (서버에서도 막음)
       const p = myPart();
       const same = d.candidates.filter((c) => c.part === p);
-      const other = d.candidates.filter((c) => c.part !== p);
       who.replaceChildren(
-        h('option', { value: '' }, '대원 선택'),
-        same.length ? h('optgroup', { label: `${PART_NAME[p]} 대원` }, same.map((c) => h('option', { value: String(c.id) }, c.name))) : null,
-        other.length ? h('optgroup', { label: '다른 파트' }, other.map((c) => h('option', { value: String(c.id) }, `${c.name} (${PART_NAME[c.part]})`))) : null);
+        h('option', { value: '' }, `${PART_NAME[p]} 대원 선택`),
+        ...same.map((c) => h('option', { value: String(c.id) }, c.name)));
+      noOne.textContent = `${PART_NAME[p]}에 개인 PIN이 있는 대원이 없습니다. 관리자가 먼저 개인 PIN을 정해 주세요.`;
+      noOne.hidden = same.length > 0;
     };
     if (part) part.addEventListener('change', fillWho);
     fillWho();
@@ -761,13 +763,13 @@
     };
     close = openSheet('대리 체크 지정', h('div', null,
       h('p', { class: 'muted small', style: 'margin-top:0' },
-        '지정한 날짜 하루 동안만, 그 대원이 개인 PIN으로 로그인하면 [대리 체크] 탭에서 해당 파트의 그날 출석을 체크할 수 있습니다. 다음 날이면 자동으로 사라집니다.'),
+        '같은 파트 대원만 지정할 수 있습니다. 지정한 날짜 하루 동안만, 그 대원이 개인 PIN으로 로그인하면 [대리 체크] 탭에서 해당 파트의 그날 출석을 체크할 수 있습니다. 다음 날이면 자동으로 사라집니다.'),
       h('div', { class: 'row-2' },
         h('label', { class: 'field' }, h('span', null, '날짜'), date),
         isAdmin ? h('label', { class: 'field' }, h('span', null, '파트'), part)
           : h('div', { class: 'field' }, h('span', null, '파트'), h('div', { style: 'padding:10px 0;font-weight:700' }, PART_NAME[S.role]))),
       h('label', { class: 'field' }, h('span', null, '대리인'), who),
-      !d.candidates.length ? h('div', { class: 'notice warn', style: 'margin:0 0 10px' }, '개인 PIN이 있는 대원이 없습니다. 관리자가 먼저 개인 PIN을 정해 주세요.') : null,
+      noOne,
       h('button', { type: 'button', class: 'btn primary block', onclick: add }, '지정'),
       h('h2', { style: 'margin-top:18px' }, '예정된 대리 지정'),
       d.items.length

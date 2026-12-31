@@ -134,6 +134,35 @@
     return el;
   }
 
+  // 선으로 그린 아이콘(글자색을 따라감). 휴대폰마다 모양이 다른 이모지 대신 사용
+  const ICONS = {
+    check: 'M4 12.5l5 5L20 6.5',
+    chart: 'M5 20v-7M12 20V4M19 20v-11',
+    swap: 'M4 8h15M15 4l4 4-4 4M20 16H5M9 12l-4 4 4 4',
+    song: 'M9 18V5l11-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM20 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z',
+    people: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20c0-3.6 2.7-5.5 6.5-5.5s6.5 1.9 6.5 5.5M16 4.3a3.5 3.5 0 0 1 0 6.4M18 14.9c2.2.7 3.5 2.4 3.5 5.1',
+    calendar: 'M4 6h16v14H4zM4 10.5h16M8 3v5M16 3v5',
+    gear: 'M4 7h9M19 7h1M4 17h1M11 17h9M19 7a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM11 17a3 3 0 1 1-6 0 3 3 0 0 1 6 0z',
+    person: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21c0-4 3.6-6 8-6s8 2 8 6',
+    card: 'M3 6h18v12H3zM7 10.5h4M7 14h8',
+    play: 'M7 4.5v15l12-7.5z',
+    book: 'M12 6c-2-1.5-5-2-9-2v14c4 0 7 .5 9 2 2-1.5 5-2 9-2V4c-4 0-7 .5-9 2zM12 6v14',
+    tag: 'M3 4v8l9 9 8-8-9-9zM7.5 8.5h.01',
+    copy: 'M8 8h12v13H8zM16 8V3H4v13h4',
+    phone: 'M7 2.5h10v19H7zM11 18h2',
+  };
+  function icon(name) {
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('class', `ico ico-${name}`);
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS(NS, 'path');
+    path.setAttribute('d', ICONS[name]);
+    svg.append(path);
+    return svg;
+  }
+
   const pad = (n) => String(n).padStart(2, '0');
   const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   const parseYmd = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
@@ -293,15 +322,15 @@
   // ------------------------------------------------------------------
   const STAFF = ['soprano', 'alto', 'tenor', 'bass', 'admin'];
   const TABS = {
-    check: { label: '출석', ico: '✓', render: renderCheck, roles: STAFF },
-    stats: { label: '통계', ico: '📊', render: renderStats, roles: STAFF },
-    proxy: { label: '대리 체크', ico: '🤝', render: renderCheck, proxy: true },
-    songs: { label: '연습곡', ico: '🎵', render: renderSongs, any: true },
-    members: { label: '대원', ico: '👥', render: renderMembers, roles: ['admin'] },
-    schedule: { label: '일정', ico: '📅', render: renderSchedule, roles: ['admin'] },
-    settings: { label: '설정', ico: '⚙', render: renderSettings, roles: ['admin'] },
-    mine: { label: '내 출석', ico: '🙋', render: renderMine, self: true, attend: true },
-    account: { label: '내 정보', ico: '🔑', render: renderAccount, self: true },
+    check: { label: '출석', ico: 'check', render: renderCheck, roles: STAFF },
+    stats: { label: '통계', ico: 'chart', render: renderStats, roles: STAFF },
+    proxy: { label: '대리 체크', ico: 'swap', render: renderCheck, proxy: true },
+    songs: { label: '연습곡', ico: 'song', render: renderSongs, any: true },
+    members: { label: '대원', ico: 'people', render: renderMembers, roles: ['admin'] },
+    schedule: { label: '일정', ico: 'calendar', render: renderSchedule, roles: ['admin'] },
+    settings: { label: '설정', ico: 'gear', render: renderSettings, roles: ['admin'] },
+    mine: { label: '내 출석', ico: 'person', render: renderMine, self: true, attend: true },
+    account: { label: '내 정보', ico: 'card', render: renderAccount, self: true },
   };
   const isStaff = () => STAFF.includes(S.role);
   const canSee = (t) => !!t
@@ -344,7 +373,7 @@
           type: 'button', class: 'tab' + (S.tab === key ? ' on' : ''),
           'aria-current': S.tab === key ? 'page' : null,
           onclick: () => go(key),
-        }, h('span', { class: 'ico', 'aria-hidden': 'true' }, t.ico), t.label)));
+        }, icon(t.ico), t.label)));
     $('#tabbar').replaceChildren(inner);
   }
 
@@ -386,7 +415,7 @@
   function renderNotConfigured() {
     view(h('div', { class: 'login' },
       h('div', { class: 'login-head' },
-        h('img', { class: 'login-logo', src: 'icons/icon.svg?v=36', alt: '' }),
+        h('img', { class: 'login-logo', src: 'icons/mark.svg?v=37', alt: '' }),
         h('h1', null, '글로리아 출석')),
       h('div', { class: 'card' },
         h('h2', null, '서버 연결 설정이 필요합니다'),
@@ -429,7 +458,7 @@
 
     view(h('div', { class: 'login' },
       h('div', { class: 'login-head' },
-        h('img', { class: 'login-logo', src: 'icons/icon.svg?v=36', alt: '' }),
+        h('img', { class: 'login-logo', src: 'icons/mark.svg?v=37', alt: '' }),
         h('h1', null, '글로리아 찬양대'),
         h('div', { class: 'muted' }, '세한교회 · 출석체크')),
       h('form', { class: 'card', onsubmit: submit },
@@ -609,7 +638,7 @@
       }
     } else if (isStaff()) {
       parts.push(h('button', { type: 'button', class: 'btn block', style: 'margin-bottom:12px', onclick: delegationSheet },
-        '🤝 대리 체크 지정 (파트장이 못 나오는 날)'));
+        icon('swap'), '대리 체크 지정 (파트장이 못 나오는 날)'));
     }
     if (isAdmin) {
       parts.push(partChips(S.part, async (p) => {
@@ -1029,7 +1058,7 @@
           },
         })),
       h('div', { class: 'player-foot' },
-        h('span', null, jubil ? '영상 아래 단추로 파트를 고를 수 있습니다' : '📱 가로로 돌리면 악보를 크게 볼 수 있습니다'),
+        h('span', null, jubil ? '영상 아래 단추로 파트를 고를 수 있습니다' : '가로로 돌리면 악보를 크게 볼 수 있습니다'),
         h('a', { href: jubil || url, target: '_blank', rel: 'noopener noreferrer' }, jubil ? '유빌라테에서 열기 ›' : '유튜브 앱에서 열기 ›')));
     document.addEventListener('keydown', onKey);
     document.body.classList.add('no-scroll');
@@ -1043,7 +1072,7 @@
     return h('button', {
       type: 'button', class: 'btn' + (primary ? ' primary' : '') + ' yt',
       onclick: () => openPlayer(title ? `${title} · ${label}` : label, url, { title, ...(meta || {}) }),
-    }, '▶ ', label);
+    }, icon('play'), label);
   }
 
   const fmtDur = (sec) => {
@@ -1143,9 +1172,9 @@
       h('div', { class: 'card' },
         chips([['up', '다가오는 일정'], ['past', '지난 일정']], S.songPast ? 'past' : 'up', (v) => { S.songPast = v === 'past'; renderSongs(); }),
         isAdmin ? h('div', { class: 'btn-row', style: 'margin-bottom:8px' },
-          h('button', { type: 'button', class: 'btn', onclick: songbookManager }, '📚 찬양곡집 관리'),
-          h('button', { type: 'button', class: 'btn', onclick: noteManager }, '🏷 비고 항목 관리')) : null,
-        h('button', { type: 'button', class: 'btn block', onclick: () => practiceReport() }, '📈 파트별 연습 통계'),
+          h('button', { type: 'button', class: 'btn', onclick: songbookManager }, icon('book'), '찬양곡집 관리'),
+          h('button', { type: 'button', class: 'btn', onclick: noteManager }, icon('tag'), '비고 항목 관리')) : null,
+        h('button', { type: 'button', class: 'btn block', onclick: () => practiceReport() }, icon('chart'), '파트별 연습 통계'),
         mp ? h('div', { class: 'my-practice' },
           h('span', null, '이번 달 내 연습'), h('b', null, `${mp.clicks}회`), h('b', null, fmtDur(mp.open_seconds))) : null),
       cards.length ? cards : h('div', { class: 'card empty' }, S.songPast ? '지난 연습곡이 없습니다.' : '다가오는 일정에 등록된 연습곡이 없습니다.'),
@@ -1277,8 +1306,8 @@
     };
 
     close = openSheet(`${fmtDate(ev.event_date)} ${ev.title} · 연습곡`, h('div', null,
-      h('button', { type: 'button', class: 'btn block', style: 'margin-bottom:12px', onclick: copyPrev }, '📋 지난 일정 곡 가져오기'),
-      !opt.songbooks.some((b) => b.active) ? h('div', { class: 'notice warn', style: 'margin:0 0 10px' }, '사용 중인 찬양곡집이 없습니다. [📚 찬양곡집 관리]에서 먼저 등록하세요. (찬송가는 바로 쓸 수 있습니다)') : null,
+      h('button', { type: 'button', class: 'btn block', style: 'margin-bottom:12px', onclick: copyPrev }, icon('copy'), '지난 일정 곡 가져오기'),
+      !opt.songbooks.some((b) => b.active) ? h('div', { class: 'notice warn', style: 'margin:0 0 10px' }, '사용 중인 찬양곡집이 없습니다. [찬양곡집 관리]에서 먼저 등록하세요. (찬송가는 바로 쓸 수 있습니다)') : null,
       box));
     draw();
   }
@@ -1474,11 +1503,11 @@
         h('button', {
           type: 'button', class: 'btn block', style: 'margin-bottom:10px',
           onclick: () => initialPinForm(all.filter(isActive)),
-        }, '📱 초기 PIN 일괄 입력 (휴대폰 뒷자리)'),
+        }, icon('phone'), '초기 PIN 일괄 입력 (휴대폰 뒷자리)'),
         h('button', {
           type: 'button', class: 'btn block', style: 'margin-bottom:10px', disabled: noPinCount === 0,
           onclick: () => issuePins(null, `PIN이 없는 활동 중 대원 ${noPinCount}명에게 개인 PIN을 발급할까요?`),
-        }, noPinCount ? `🔑 개인 PIN 일괄 발급 (미발급 ${noPinCount}명)` : '🔑 모든 대원에게 개인 PIN이 있습니다'),
+        }, icon('card'), noPinCount ? `개인 PIN 일괄 발급 (미발급 ${noPinCount}명)` : '모든 대원에게 개인 PIN이 있습니다'),
         partChips(S.memberPart, (p) => { S.memberPart = p; renderMembers(); }, ALL_PARTS),
         h('div', { style: 'display:flex;gap:8px;align-items:center' }, search,
           h('label', { class: 'small', style: 'flex:none;display:flex;gap:4px;align-items:center' },
@@ -1997,7 +2026,7 @@
 
     view(h('h1', null, '내 출석 현황'), holdNote, head, big, ranks, compare, monthCard, list,
       h('p', { class: 'muted small' }, '출석률 = 출석 ÷ (출석 + 결석). 취소된 일정과 아직 진행되지 않은 일정은 빠집니다. ' + (d.rank ? '등수는 고른 기간의 출석률 순서이고, 출석률이 같으면 같은 등수입니다. 내 등수는 나에게만 보입니다. ' : '') + '기록이 잘못되었으면 파트장에게 알려 주세요.'),
-      isStaff() ? h('button', { type: 'button', class: 'btn block', onclick: () => go('account') }, '🔑 내 정보 · PIN 변경') : null);
+      isStaff() ? h('button', { type: 'button', class: 'btn block', onclick: () => go('account') }, icon('card'), '내 정보 · PIN 변경') : null);
   }
 
   function renderAccount() {

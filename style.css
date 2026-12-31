@@ -116,6 +116,10 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--primary); o
 .btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
 .btn-row > .btn { flex: 1; }
 
+/* 선 아이콘 */
+.ico { flex: none; width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.ico-play { fill: currentColor; }
+
 /* 칩(필터 버튼) */
 .chips { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 10px; scrollbar-width: none; }
 .chips::-webkit-scrollbar { display: none; }
@@ -183,7 +187,7 @@ body.no-scroll { overflow: hidden; }
 /* ---------- 로그인 ---------- */
 .login { max-width: 420px; margin: 6vh auto 0; }
 .login-head { text-align: center; margin-bottom: 22px; }
-.login-logo { display: block; width: 88px; height: 88px; margin: 0 auto 12px; }
+.login-logo { display: block; width: 104px; height: 104px; margin: 0 auto 12px; }
 .login-head h1 { margin: 0; }
 .pin-input { text-align: center; font-size: 24px; letter-spacing: 8px; }
 
@@ -364,7 +368,8 @@ tr.total td { font-weight: 700; }
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
   color: var(--muted); font-size: 12px; font-weight: 600;
 }
-.tab .ico { font-size: 20px; line-height: 1; }
+.tab .ico { width: 24px; height: 24px; }
+.tab.on .ico { stroke-width: 2.3; }
 .tab.on { color: var(--primary); }
 
 /* ---------- 시트(팝업) ---------- */

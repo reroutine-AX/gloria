@@ -340,7 +340,8 @@
   // 임원은 탭이 많아지므로 [내 정보]를 탭바에서 빼고 [내 출석] 화면의 버튼·이름표로 들어감
   // (지휘자·반주자는 [내 출석]이 없으므로 그 자리에 [내 정보]를 둠)
   const inTabbar = (key, t) => canSee(t) && !(key === 'account' && isStaff() && canSee(TABS.mine));
-  const homeTab = () => (S.mustChange ? 'account' : isStaff() ? 'check' : S.proxyParts.length ? 'proxy' : canSee(TABS.mine) ? 'mine' : 'songs');
+  // 로그인 후 첫 화면: 관리자는 출석 현황, 그 외(대원·파트장·대리인·지휘자·반주자)는 연습곡
+  const homeTab = () => (S.mustChange ? 'account' : S.role === 'admin' ? 'check' : 'songs');
   // 대리인: 오늘 맡은 파트 확인 (개인 로그인만)
   async function loadProxy() {
     if (!S.isMember || S.mustChange || !S.token) { S.proxyParts = []; S.proxyEvents = []; return; }
@@ -415,7 +416,7 @@
   function renderNotConfigured() {
     view(h('div', { class: 'login' },
       h('div', { class: 'login-head' },
-        h('img', { class: 'login-logo', src: 'icons/mark.svg?v=37', alt: '' }),
+        h('img', { class: 'login-logo', src: 'icons/mark.svg?v=38', alt: '' }),
         h('h1', null, '글로리아 출석')),
       h('div', { class: 'card' },
         h('h2', null, '서버 연결 설정이 필요합니다'),
@@ -458,7 +459,7 @@
 
     view(h('div', { class: 'login' },
       h('div', { class: 'login-head' },
-        h('img', { class: 'login-logo', src: 'icons/mark.svg?v=37', alt: '' }),
+        h('img', { class: 'login-logo', src: 'icons/mark.svg?v=38', alt: '' }),
         h('h1', null, '글로리아 찬양대'),
         h('div', { class: 'muted' }, '세한교회 · 출석체크')),
       h('form', { class: 'card', onsubmit: submit },
@@ -2075,7 +2076,7 @@
     view(h('h1', null, canKeep ? 'PIN 정하기' : forced ? '새 PIN 정하기' : '내 정보'),
       forced && !canKeep ? h('div', { class: 'notice warn', style: 'margin:0 0 12px' },
         '처음 받은 PIN(휴대폰 뒷 4자리 등)은 다른 사람이 짐작하기 쉬우니 나만 아는 새 PIN을 권합니다. '
-          + '새 PIN으로 바꾸면 ' + (takesAttendance(S.selfPart) ? '출석 현황을' : '연습곡을') + ' 볼 수 있습니다.') : null,
+          + '새 PIN으로 바꾸면 ' + (takesAttendance(S.selfPart) ? '연습곡과 출석 현황을' : '연습곡을') + ' 볼 수 있습니다.') : null,
       h('div', { class: 'card' },
         h('div', { class: 't', style: 'font-weight:700;font-size:18px' }, S.name || '',
           PART_NAME[S.selfPart || (info && info.part)] ? h('span', { class: 'tag part' }, PART_NAME[S.selfPart || info.part]) : null),

@@ -340,8 +340,8 @@
   // 임원은 탭이 많아지므로 [내 정보]를 탭바에서 빼고 [내 출석] 화면의 버튼·이름표로 들어감
   // (지휘자·반주자는 [내 출석]이 없으므로 그 자리에 [내 정보]를 둠)
   const inTabbar = (key, t) => canSee(t) && !(key === 'account' && isStaff() && canSee(TABS.mine));
-  // 로그인 후 첫 화면: 관리자는 출석 현황, 그 외(대원·파트장·대리인·지휘자·반주자)는 연습곡
-  const homeTab = () => (S.mustChange ? 'account' : S.role === 'admin' ? 'check' : 'songs');
+  // 로그인 후 첫 화면: 관리자를 포함해 모두 연습곡 (PIN 선택 전에는 내 정보)
+  const homeTab = () => (S.mustChange ? 'account' : 'songs');
   // 대리인: 오늘 맡은 파트 확인 (개인 로그인만)
   async function loadProxy() {
     if (!S.isMember || S.mustChange || !S.token) { S.proxyParts = []; S.proxyEvents = []; return; }
@@ -416,7 +416,7 @@
   function renderNotConfigured() {
     view(h('div', { class: 'login' },
       h('div', { class: 'login-head' },
-        h('img', { class: 'login-logo', src: 'icons/mark.svg?v=38', alt: '' }),
+        h('img', { class: 'login-logo', src: 'icons/mark.svg?v=39', alt: '' }),
         h('h1', null, '글로리아 출석')),
       h('div', { class: 'card' },
         h('h2', null, '서버 연결 설정이 필요합니다'),
@@ -459,7 +459,7 @@
 
     view(h('div', { class: 'login' },
       h('div', { class: 'login-head' },
-        h('img', { class: 'login-logo', src: 'icons/mark.svg?v=38', alt: '' }),
+        h('img', { class: 'login-logo', src: 'icons/mark.svg?v=39', alt: '' }),
         h('h1', null, '글로리아 찬양대'),
         h('div', { class: 'muted' }, '세한교회 · 출석체크')),
       h('form', { class: 'card', onsubmit: submit },

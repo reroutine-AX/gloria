@@ -64,12 +64,32 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; }
 .brand-mark { display: block; width: 32px; height: 32px; }
-.who { display: flex; align-items: center; gap: 8px; }
+/* 자리가 있으면 이름 옆, 좁으면 이름 아래에 교회 이름 표시 */
+.brand-text { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 5px; min-width: 0; line-height: 1.25; }
+.brand-text > span { white-space: nowrap; }
+.brand-church { font-size: 12px; font-weight: 500; color: var(--muted); }
+.who { display: flex; align-items: center; gap: 8px; flex-shrink: 0; white-space: nowrap; }
 .role-badge {
   font-size: 13px; font-weight: 600; padding: 3px 10px; border-radius: 999px;
   background: var(--primary-soft); color: var(--primary);
 }
 .link-btn { background: none; border: 0; color: var(--muted); font-size: 14px; padding: 6px 2px; cursor: pointer; }
+@media (max-width: 430px) {
+  .topbar { padding-left: 12px; padding-right: 12px; gap: 6px; }
+  .brand, .who { gap: 6px; }
+  .brand-mark { width: 28px; height: 28px; }
+  .brand-text { font-size: 15px; column-gap: 4px; }
+  .brand-church { font-size: 11px; }
+  .role-badge { font-size: 12px; padding: 3px 8px; }
+  .link-btn { font-size: 13px; }
+}
+@media (max-width: 350px) {
+  .brand { flex-shrink: 0; }
+  .brand-text { flex-direction: column; }
+  .who { flex-shrink: 1; min-width: 0; }
+  .role-badge { overflow: hidden; text-overflow: ellipsis; }
+  .link-btn { flex-shrink: 0; }
+}
 
 /* ---------- 본문 ---------- */
 .app {

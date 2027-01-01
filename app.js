@@ -1080,7 +1080,15 @@
     document.addEventListener('visibilitychange', onHide);
     window.addEventListener('pagehide', onHide);
 
+    // 휴대폰 뒤로 가기: 창을 열 때 방문 기록을 한 칸 쌓아 두고, 뒤로 가면 앱은 그대로 두고 이 창만 닫음
+    const backKey = window.navigation && navigation.currentEntry ? navigation.currentEntry.key : null;
+    const mark = Date.now();
+    history.pushState({ player: mark }, '');
+    const onPop = () => { if (!history.state || history.state.player !== mark) close(); };
+    window.addEventListener('popstate', onPop);
+
     const close = () => {
+      window.removeEventListener('popstate', onPop);
       clearInterval(tick);
       flush(true);
       window.removeEventListener('message', onMsg);
@@ -1088,6 +1096,15 @@
       window.removeEventListener('pagehide', onHide);
       window.removeEventListener('resize', fit);
       wrap.remove(); document.removeEventListener('keydown', onKey); document.body.classList.remove('no-scroll');
+      // [닫기]로 닫았으면 쌓아 둔 한 칸도 치움. 연습 페이지 안에서 옮겨 다닌 기록이 있어도 창을 열기 전 자리로 바로 돌아감
+      const left = () => history.state && history.state.player === mark;
+      if (left() && backKey) navigation.traverseTo(backKey).finished.catch(() => {});
+      else {
+        // 위 기능이 없는 예전 브라우저: 창을 열기 전 자리가 될 때까지 한 칸씩
+        let n = 0;
+        const step = () => { if (left() && n++ < 20) { history.back(); setTimeout(step, 300); } };
+        step();
+      }
     };
     const onKey = (e) => { if (e.key === 'Escape') close(); };
     // PC 너비로 고정된 연습 페이지는 화면 너비에 맞게 줄여서 보여 줌
@@ -2523,6 +2540,8 @@
       const k = localStorage.getItem(WORD_KEY);
       if (k !== null) { S.hasWords = true; S.wordLatest = k || null; }
     } catch (_) { /* 저장소 사용 불가 */ }
+    // 음원 창을 연 채 새로고침됐으면 창은 사라지고 기록 한 칸만 남아 있으니 치움
+    if (history.state && history.state.player) history.back();
     const saved = restore();
     if (saved && saved.token && CFG.SUPABASE_URL) {
       S.token = saved.token; S.role = saved.role; S.name = saved.name || null; S.mustChange = !!saved.mustChange;

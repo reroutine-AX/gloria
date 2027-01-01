@@ -59,7 +59,7 @@
     PIN_CHANGE_REQUIRED: '처음 받은 PIN을 먼저 바꿔 주세요.',
     SAME_PIN: '새 PIN은 지금 PIN과 달라야 합니다.',
     EDIT_EXPIRED: '일정 날짜로부터 7일이 지나 파트장은 수정할 수 없습니다. 지휘자·총무에게 요청하세요.',
-    BAD_URL: '유튜브 또는 유빌라테 온라인연습실(jubil2018.cafe24.com) 주소만 넣을 수 있습니다.',
+    BAD_URL: '유튜브, 유빌라테, 중앙아트 연습 페이지 주소만 넣을 수 있습니다.',
     BAD_SONG: '곡집을 고르거나 찬송가 장수를 입력해 주세요.',
     NO_VERSE: '성경구절과 어디 말씀인지를 입력해 주세요.',
     DUPLICATE_WORD_DATE: '그 날짜의 말씀이 이미 있습니다. 화살표로 찾아 [이 말씀 고치기]를 누르세요.',
@@ -452,7 +452,7 @@
   function renderNotConfigured() {
     view(h('div', { class: 'login' },
       h('div', { class: 'login-head' },
-        h('img', { class: 'login-logo', src: 'icons/mark.svg?v=47', alt: '' }),
+        h('img', { class: 'login-logo', src: 'icons/mark.svg?v=48', alt: '' }),
         h('h1', null, '글로리아 출석')),
       h('div', { class: 'card' },
         h('h2', null, '서버 연결 설정이 필요합니다'),
@@ -502,7 +502,7 @@
 
     view(h('div', { class: 'login' },
       h('div', { class: 'login-head' },
-        h('img', { class: 'login-logo', src: 'icons/mark.svg?v=47', alt: '' }),
+        h('img', { class: 'login-logo', src: 'icons/mark.svg?v=48', alt: '' }),
         h('h1', null, '글로리아 찬양대'),
         h('div', { class: 'muted' }, '세한교회 · 출석체크')),
       h('form', { class: 'card', onsubmit: submit },
@@ -993,13 +993,20 @@
   // 찬양 제목이 있으면 제목, 없으면(예전에 넣은 곡) 곡집 이름
   const songTitle = (x) => x.title || songBook(x);
 
-  // 유빌라테 온라인연습실 주소면 https 주소를, 아니면 null
-  function jubilUrl(url) {
+  // 앱 안에서 열 수 있는 악보 출판사 연습 페이지. width = 그 페이지가 고정해 둔 PC 너비(px), 휴대폰 너비에 스스로 맞추는 페이지는 0
+  // 추가할 때는 schema.sql의 gloria.clean_url도 함께 고칠 것
+  const PRACTICE_SITES = [
+    { host: /^jubil(2018)?\.cafe24\.com$/, name: '유빌라테', width: 1012 },
+    { host: /^((www|m)\.)?joongangart\.kr$/, name: '중앙아트', width: 0 },
+  ];
+  // 연습 페이지 주소면 { url(https), name, width }, 아니면 null
+  function practicePage(url) {
     try {
       const u = new URL(url);
-      if (!/^jubil(2018)?\.cafe24\.com$/.test(u.hostname) || !/^https?:$/.test(u.protocol)) return null;
+      const site = /^https?:$/.test(u.protocol) && PRACTICE_SITES.find((x) => x.host.test(u.hostname));
+      if (!site) return null;
       u.protocol = 'https:';
-      return u.href;
+      return { url: u.href, name: site.name, width: site.width };
     } catch (_) { return null; }
   }
 
@@ -1032,8 +1039,8 @@
 
   // 앱 안 유튜브 창: 악보 영상을 보면서 연습. 가로로 돌리면 화면 가득
   function openPlayer(title, url, meta = {}) {
-    const jubil = jubilUrl(url);
-    const src = jubil || ytEmbed(url);
+    const page = practicePage(url);
+    const src = (page && page.url) || ytEmbed(url);
     if (!src) { window.open(url, '_blank', 'noopener'); return; }
 
     // ---- 연습 기록: 연 횟수 1회 + 열어 둔 시간(화면 켜져 있을 때) + 재생 시간(유튜브가 알려줄 때)
@@ -1083,32 +1090,32 @@
       wrap.remove(); document.removeEventListener('keydown', onKey); document.body.classList.remove('no-scroll');
     };
     const onKey = (e) => { if (e.key === 'Escape') close(); };
-    // 유빌라테 페이지는 PC 너비(약 1010px)로 고정돼 있어, 화면 너비에 맞게 줄여서 보여 줌
+    // PC 너비로 고정된 연습 페이지는 화면 너비에 맞게 줄여서 보여 줌
     const fit = () => {
-      if (!jubil) return;
+      if (!page) return;
       const box = wrap.querySelector('.player-frame');
-      const k = Math.min(1, box.clientWidth / 1012);
+      const k = Math.min(1, page.width ? box.clientWidth / page.width : 1);
       Object.assign(box.firstChild.style, { width: `${box.clientWidth / k}px`, height: `${box.clientHeight / k}px`, transform: `scale(${k})` });
     };
     const wrap = h('div', { class: 'player-backdrop', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
       h('div', { class: 'player-head' },
         h('div', { class: 'player-title' }, title),
         h('button', { type: 'button', class: 'player-close', 'aria-label': '닫기', onclick: close }, '✕ 닫기')),
-      h('div', { class: 'player-frame' + (jubil ? ' page' : '') },
+      h('div', { class: 'player-frame' + (page ? ' page' : '') },
         h('iframe', {
           src, title, allow: 'autoplay; encrypted-media; picture-in-picture; fullscreen',
           allowfullscreen: true, referrerpolicy: 'strict-origin-when-cross-origin',
           // 재생 상태를 알려 달라고 요청
           onload: (e) => {
-            if (jubil) return;
+            if (page) return;
             const send = (m) => { try { e.target.contentWindow.postMessage(JSON.stringify({ id: 1, channel: 'widget', ...m }), '*'); } catch (_) { /* 무시 */ } };
             send({ event: 'listening' });
             for (const ev of ['onStateChange', 'onError']) send({ event: 'command', func: 'addEventListener', args: [ev] });
           },
         })),
       h('div', { class: 'player-foot' },
-        h('span', null, jubil ? '영상 아래 단추로 파트를 고를 수 있습니다' : '가로로 돌리면 악보를 크게 볼 수 있습니다'),
-        h('a', { href: jubil || url, target: '_blank', rel: 'noopener noreferrer' }, jubil ? '유빌라테에서 열기 ›' : '유튜브 앱에서 열기 ›')));
+        h('span', null, page ? '영상 아래 단추로 파트를 고를 수 있습니다' : '가로로 돌리면 악보를 크게 볼 수 있습니다'),
+        h('a', { href: page ? page.url : url, target: '_blank', rel: 'noopener noreferrer' }, page ? `${page.name}에서 열기 ›` : '유튜브 앱에서 열기 ›')));
     document.addEventListener('keydown', onKey);
     document.body.classList.add('no-scroll');
     document.body.append(wrap);
@@ -1351,7 +1358,7 @@
               oninput: (e) => { it.title = e.target.value; },
             })),
           hymn,
-          h('label', { class: 'field' }, h('span', null, '음원 주소 (전체) · 유튜브 또는 유빌라테'),
+          h('label', { class: 'field' }, h('span', null, '음원 주소 (전체) · 유튜브, 유빌라테, 중앙아트'),
             urlInput(it.url_all, 'https://youtu.be/…', (v) => { it.url_all = v; })),
           it.showParts
             ? PARTS.map(([k, l]) => h('label', { class: 'field' }, h('span', null, `${l} 음원`),
@@ -1363,13 +1370,13 @@
     };
 
     // 저장 전에 앱에서 열 수 있는 주소인지 확인(잘린 주소·채널 주소 등은 여기서 알려 줌)
-    const badUrl = (u) => u && !jubilUrl(u) && !ytEmbed(u);
+    const badUrl = (u) => u && !practicePage(u) && !ytEmbed(u);
     const bookName = (it) => (it.isCustom ? (it.book || '').trim().replace(/\s+/g, ' ') : '');
     const save = async () => {
       const use = [];
       for (const [i, it] of items.entries()) {
         if ([it.url_all, ...Object.values(it.urls)].some(badUrl)) {
-          return toast(`곡 ${i + 1}: 주소를 확인하세요. 유튜브 영상(재생목록) 또는 유빌라테 온라인연습실 주소만 열 수 있습니다.`, true);
+          return toast(`곡 ${i + 1}: 주소를 확인하세요. 유튜브 영상(재생목록), 유빌라테, 중앙아트 연습 페이지 주소만 열 수 있습니다.`, true);
         }
         if (!it.isHymn && !it.songbook_id) {
           if (!bookName(it) && !it.title.trim() && !it.url_all && !Object.values(it.urls).some(Boolean)) continue; // 빈 곡은 무시
@@ -1476,7 +1483,7 @@
   // ------------------------------------------------------------------
   // 말씀 첫 화면 (성경구절 · 설교 요약 · 공지사항)
   // ------------------------------------------------------------------
-  const CHURCH = 'icons/church.png?v=47';
+  const CHURCH = 'icons/church.png?v=48';
   function resetWord() { S.wordDate = null; S.notices = null; S.noticeOpen = undefined; S.noticeLimit = 5; }
   const fmtDateKo = (s) => { const d = parseYmd(s); return `${d.getMonth() + 1}월 ${d.getDate()}일 (${WEEK[d.getDay()]})`; };
 

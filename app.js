@@ -452,7 +452,7 @@
   function renderNotConfigured() {
     view(h('div', { class: 'login' },
       h('div', { class: 'login-head' },
-        h('img', { class: 'login-logo', src: 'icons/mark.svg?v=45', alt: '' }),
+        h('img', { class: 'login-logo', src: 'icons/mark.svg?v=46', alt: '' }),
         h('h1', null, '글로리아 출석')),
       h('div', { class: 'card' },
         h('h2', null, '서버 연결 설정이 필요합니다'),
@@ -502,7 +502,7 @@
 
     view(h('div', { class: 'login' },
       h('div', { class: 'login-head' },
-        h('img', { class: 'login-logo', src: 'icons/mark.svg?v=45', alt: '' }),
+        h('img', { class: 'login-logo', src: 'icons/mark.svg?v=46', alt: '' }),
         h('h1', null, '글로리아 찬양대'),
         h('div', { class: 'muted' }, '세한교회 · 출석체크')),
       h('form', { class: 'card', onsubmit: submit },
@@ -1183,6 +1183,36 @@
       summary, dist, partTable, songTable));
   }
 
+  // 연습곡은 주일 오전·오후를 나누지 않음: 같은 주일의 일정을 하나로 합침(출석·일정 탭은 그대로 나뉨)
+  // 저장은 남는 일정(id)에 하고, 합쳐진 쪽(mergedIds)의 곡은 저장할 때 비움
+  const isSunday = (e) => e.kind === 'sunday_am' || e.kind === 'sunday_pm';
+  const songDayTitle = (e) => {
+    const d = parseYmd(e.event_date);
+    const md = `${d.getMonth() + 1}월 ${d.getDate()}일`;
+    return isSunday(e) ? `${md} 주일` : `${md}(${WEEK[d.getDay()]}) ${e.title}`;
+  };
+  function songDays(events) {
+    const out = [];
+    const sundays = new Map();
+    for (const e of events) {
+      if (e.cancelled) continue;
+      const songs = e.songs.map((x) => ({ ...x, event_id: e.id }));
+      const day = isSunday(e) ? sundays.get(e.event_date) : null;
+      if (!day) {
+        const item = { ...e, songs, mergedIds: [] };
+        if (isSunday(e)) sundays.set(e.event_date, item);
+        out.push(item);
+      } else if (songs.length) {
+        // 오전·오후에 똑같이 넣어 둔 곡은 한 번만
+        const key = (x) => JSON.stringify({ ...x, event_id: null });
+        const seen = new Set(day.songs.map(key));
+        day.songs.push(...songs.filter((x) => !seen.has(key(x))));
+        day.mergedIds.push(e.id);
+      }
+    }
+    return out;
+  }
+
   async function renderSongs() {
     const isAdmin = S.role === 'admin';
     const t = today();
@@ -1196,13 +1226,13 @@
       ? await api('gloria_my_practice', { p_token: S.token, p_from: `${t.slice(0, 8)}01`, p_to: t }, { silent: true }).catch(() => null)
       : null;
     if (S.tab !== 'songs') return;
-    let evs = d.events.filter((e) => !e.cancelled);
+    let evs = songDays(d.events);
     if (!isAdmin) evs = evs.filter((e) => e.songs.length);
     if (S.songPast) evs = evs.slice().reverse();
 
     const cards = evs.map((e) => h('div', { class: 'card song-card' },
       h('div', { class: 'card-title' },
-        h('h2', null, `${fmtDate(e.event_date)} ${e.title}`, e.event_date === t ? h('span', { class: 'tag ok' }, '오늘') : null),
+        h('h2', null, songDayTitle(e), e.event_date === t ? h('span', { class: 'tag ok' }, '오늘') : null),
         isAdmin ? h('button', { type: 'button', class: 'btn small', onclick: () => songEditor(e) }, e.songs.length ? '편집' : '+ 곡 넣기') : null),
       e.songs.length ? e.songs.map((x) => {
         const partUrls = Object.entries(x.urls || {});
@@ -1213,11 +1243,11 @@
               x.title ? h('div', { class: 'song-book' }, songBook(x)) : null,
               h('div', { class: 'song-title' }, songTitle(x)),
               x.note ? h('div', { class: 'song-note' }, x.note) : null),
-            x.url_all ? ytButton('악보·음원 보기', x.url_all, true, songTitle(x), { eventId: e.id, part: 'all' }) : null),
+            x.url_all ? ytButton('악보·음원 보기', x.url_all, true, songTitle(x), { eventId: x.event_id, part: 'all' }) : null),
           h('div', { class: 'song-links' },
-            mine ? ytButton(`내 파트(${PART_NAME[myPart]})`, mine, !x.url_all, songTitle(x), { eventId: e.id, part: myPart }) : null,
+            mine ? ytButton(`내 파트(${PART_NAME[myPart]})`, mine, !x.url_all, songTitle(x), { eventId: x.event_id, part: myPart }) : null,
             // 대원은 내 파트만, 관리자·지휘자·반주자는 모든 파트 음원 버튼
-            isAdmin || !takesAttendance(S.selfPart) ? partUrls.filter(([k]) => k !== myPart).map(([k, u]) => ytButton(PART_NAME[k], u, false, songTitle(x), { eventId: e.id, part: k })) : null));
+            isAdmin || !takesAttendance(S.selfPart) ? partUrls.filter(([k]) => k !== myPart).map(([k, u]) => ytButton(PART_NAME[k], u, false, songTitle(x), { eventId: x.event_id, part: k })) : null));
       }) : h('div', { class: 'muted small' }, '아직 연습곡이 없습니다.')));
 
     view(h('h1', null, '연습곡'),
@@ -1340,6 +1370,10 @@
       }
       const r = await run(() => api('gloria_event_songs_save', { p_token: S.token, p_event_id: ev.id, p_items: out }));
       if (!r) return;
+      // 합쳐 보여 준 오후 쪽 곡은 위에서 함께 저장됐으므로 비움
+      for (const id of ev.mergedIds) {
+        if (!await run(() => api('gloria_event_songs_save', { p_token: S.token, p_event_id: id, p_items: [] }))) return;
+      }
       close();
       toast('연습곡을 저장했습니다.');
       renderSongs();
@@ -1349,12 +1383,13 @@
     const copyPrev = async () => {
       const d = await run(() => api('gloria_songs', { p_token: S.token, p_from: addDays(ev.event_date, -180), p_to: ev.event_date }));
       if (!d) return;
-      const idx = d.events.findIndex((e) => e.id === ev.id);
-      const before = (idx >= 0 ? d.events.slice(0, idx) : d.events.filter((e) => e.event_date < ev.event_date));
-      const src = before.reverse().find((e) => e.songs.length && !e.cancelled);
+      const days = songDays(d.events);
+      const idx = days.findIndex((e) => e.id === ev.id);
+      const before = (idx >= 0 ? days.slice(0, idx) : days.filter((e) => e.event_date < ev.event_date));
+      const src = before.reverse().find((e) => e.songs.length);
       if (!src) return toast('가져올 지난 연습곡이 없습니다.', true);
       const filled = items.some((it) => it.isHymn || it.songbook_id || it.title || it.url_all);
-      if (!window.confirm(`${fmtDate(src.event_date)} ${src.title}의 연습곡 ${src.songs.length}개를 가져올까요?` + (filled ? '\n지금 입력한 내용은 바뀝니다.' : ''))) return;
+      if (!window.confirm(`${songDayTitle(src)}의 연습곡 ${src.songs.length}개를 가져올까요?` + (filled ? '\n지금 입력한 내용은 바뀝니다.' : ''))) return;
       items.splice(0, items.length, ...src.songs.map((x) => ({
         songbook_id: x.songbook_id, title: x.title || '', hymn_no: x.hymn_no, isHymn: !!x.hymn_no,
         tokens: x.note ? x.note.split(/\s*,\s*/).filter(Boolean) : [],
@@ -1364,7 +1399,7 @@
       toast('가져왔습니다. 확인 후 [저장]을 누르세요.');
     };
 
-    close = openSheet(`${fmtDate(ev.event_date)} ${ev.title} · 연습곡`, h('div', null,
+    close = openSheet(`${songDayTitle(ev)} · 연습곡`, h('div', null,
       h('button', { type: 'button', class: 'btn block', style: 'margin-bottom:12px', onclick: copyPrev }, icon('copy'), '지난 일정 곡 가져오기'),
       !opt.songbooks.some((b) => b.active) ? h('div', { class: 'notice warn', style: 'margin:0 0 10px' }, '사용 중인 찬양곡집이 없습니다. [찬양곡집 관리]에서 먼저 등록하세요. (찬송가는 바로 쓸 수 있습니다)') : null,
       box));
@@ -1413,7 +1448,7 @@
   // ------------------------------------------------------------------
   // 말씀 첫 화면 (성경구절 · 설교 요약 · 공지사항)
   // ------------------------------------------------------------------
-  const CHURCH = 'icons/church.png?v=45';
+  const CHURCH = 'icons/church.png?v=46';
   function resetWord() { S.wordDate = null; S.notices = null; S.noticeOpen = undefined; S.noticeLimit = 5; }
   const fmtDateKo = (s) => { const d = parseYmd(s); return `${d.getMonth() + 1}월 ${d.getDate()}일 (${WEEK[d.getDay()]})`; };
 

@@ -474,7 +474,7 @@
       S.token = r.token; S.role = r.role; S.name = r.name || null; S.mustChange = !!r.must_change; S.canKeepPin = !!r.can_keep_pin;
       S.isMember = !!r.is_member; S.selfPart = r.part || null; S.myInfo = null;
       S.proxyParts = []; S.proxyEvents = [];
-      S.part = null; S.eventId = null; S.statPart = null;
+      S.part = null; S.eventId = null; S.autoEventId = null; S.statPart = null;
       store({ token: r.token, role: r.role, name: S.name, mustChange: S.mustChange, isMember: S.isMember, part: S.selfPart, ...extra });
       resetWord();
       Promise.all([loadProxy(), checkWords()]).then(() => {
@@ -573,14 +573,39 @@
       const list = await api('gloria_events', { p_token: S.token, p_from: addDays(t, -63), p_to: addDays(t, 14) });
       S.events = (list || []).slice().reverse(); // 최근 일정이 위로
     }
-    if (!S.events.some((e) => e.id === S.eventId)) {
-      // 기본 선택: 이미 시작된 가장 최근 일정 (오늘 오후 연습은 낮 12시 이후부터)
-      const afternoon = new Date().getHours() >= 12;
-      const started = (e) => e.event_date < t || (e.event_date === t && (e.kind !== 'sunday_pm' || afternoon));
-      const pick = S.events.find((e) => started(e) && !e.cancelled) || S.events[0];
-      S.eventId = pick ? pick.id : null;
+    // 기본 일정이 바뀌었으면(낮 12시가 지남, 새 연습일이 됨) 그 일정으로 옮김. 그 밖에는 직접 고른 일정을 유지
+    const def = defaultEventId(S.events);
+    if (!S.events.some((e) => e.id === S.eventId) || (def !== S.autoEventId && !S.draft.size)) {
+      S.eventId = def;
+      S.autoEventId = def;
     }
   }
+
+  // 처음 보여 줄 일정: 이미 시작된 가장 최근 일정.
+  // 주일은 낮 12시 전에는 오전 연습, 12시부터는 오후 연습(취소됐으면 그날의 다른 일정)
+  function defaultEventId(events) {
+    const t = today();
+    const first = new Date().getHours() < 12 ? 'sunday_am' : 'sunday_pm';
+    const open = events.filter((e) => !e.cancelled && e.event_date <= t);
+    const pick = open.find((e) => e.event_date === t && e.kind === first)
+      || open.find((e) => e.event_date < t || e.kind !== 'sunday_pm' || first === 'sunday_pm')
+      || events[0];
+    return pick ? pick.id : null;
+  }
+
+  // 출석 화면을 켜 둔 채 낮 12시가 지나거나, 앱을 다시 열었을 때 기본 일정으로 바꿈.
+  // 체크하는 도중에 바뀌면 엉뚱한 일정에 저장되므로, 저장 중이거나 창이 열려 있거나 방금 화면을 만졌으면 기다림
+  let lastTouch = 0;
+  function autoSwitchEvent(idleMs) {
+    if (!S.token || (S.tab !== 'check' && S.tab !== 'proxy') || document.visibilityState !== 'visible') return;
+    if (!S.events.length || S.draft.size || AS.busy || document.querySelector('.sheet-backdrop')) return;
+    if (Date.now() - lastTouch < idleMs || defaultEventId(S.events) === S.autoEventId) return;
+    view(h('div', { class: 'empty' }, '지금 시간의 일정으로 바꾸는 중…')); // 바뀌는 동안 이전 명단을 누르지 못하게
+    renderCheck();
+  }
+  document.addEventListener('pointerdown', () => { lastTouch = Date.now(); }, true);
+  document.addEventListener('visibilitychange', () => autoSwitchEvent(0));
+  setInterval(() => autoSwitchEvent(60000), 20000);
 
   async function loadRoster() {
     if (isProxy()) {

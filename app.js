@@ -452,7 +452,7 @@
   function renderNotConfigured() {
     view(h('div', { class: 'login' },
       h('div', { class: 'login-head' },
-        h('img', { class: 'login-logo', src: 'icons/mark.svg?v=46', alt: '' }),
+        h('img', { class: 'login-logo', src: 'icons/mark.svg?v=47', alt: '' }),
         h('h1', null, '글로리아 출석')),
       h('div', { class: 'card' },
         h('h2', null, '서버 연결 설정이 필요합니다'),
@@ -502,7 +502,7 @@
 
     view(h('div', { class: 'login' },
       h('div', { class: 'login-head' },
-        h('img', { class: 'login-logo', src: 'icons/mark.svg?v=46', alt: '' }),
+        h('img', { class: 'login-logo', src: 'icons/mark.svg?v=47', alt: '' }),
         h('h1', null, '글로리아 찬양대'),
         h('div', { class: 'muted' }, '세한교회 · 출석체크')),
       h('form', { class: 'card', onsubmit: submit },
@@ -1265,7 +1265,7 @@
         ? '모두에게는 이름 없는 파트·전체 통계로만 보입니다.' : '지휘자·반주자의 기록은 통계에 들어가지 않습니다.')) : null);
   }
 
-  // 일정의 연습곡 편집: 곡마다 [찬송가 | 사용 중인 곡집] 선택, 찬송가면 장수 + 비고 버튼(기타 = 직접 입력)
+  // 일정의 연습곡 편집: 곡마다 [찬송가 | 사용 중인 곡집 | 직접 입력] 선택, 찬송가면 장수 + 비고 버튼(기타 = 직접 입력)
   async function songEditor(ev) {
     const opt = await run(() => api('gloria_song_options', { p_token: S.token }));
     if (!opt) return;
@@ -1290,14 +1290,25 @@
           onchange: (e) => {
             const v = e.target.value;
             it.isHymn = v === 'hymn';
-            it.songbook_id = v && v !== 'hymn' ? Number(v) : null;
+            it.isCustom = v === 'custom';
+            it.songbook_id = v && !it.isHymn && !it.isCustom ? Number(v) : null;
             if (!it.isHymn) { it.hymn_no = null; it.tokens = []; }
             draw();
+            if (it.isCustom) box.children[idx].querySelector('.book-name').focus();
           },
         },
         h('option', { value: '' }, '곡집 선택'),
         h('option', { value: 'hymn', selected: it.isHymn }, '찬송가'),
-        books.map((b) => h('option', { value: String(b.id), selected: !it.isHymn && it.songbook_id === b.id }, b.name + (b.active ? '' : ' (사용 안 함)'))));
+        books.map((b) => h('option', { value: String(b.id), selected: !it.isHymn && it.songbook_id === b.id }, b.name + (b.active ? '' : ' (사용 안 함)'))),
+        h('option', { value: 'custom', selected: !!it.isCustom }, '직접 입력'));
+
+        // 목록에 없는 곡집: 이름을 직접 쓰면 저장할 때 곡집 목록에도 등록됨
+        const custom = it.isCustom ? h('label', { class: 'field' }, h('span', null, '곡집 이름 (직접 입력)'),
+          h('input', {
+            type: 'text', class: 'book-name', maxlength: '40', value: it.book || '', autocomplete: 'off', placeholder: '예: 부활절 칸타타 악보',
+            oninput: (e) => { it.book = e.target.value; },
+          }),
+          h('small', { class: 'muted' }, '저장하면 곡집 목록에도 추가되어 다음에는 골라 쓸 수 있습니다.')) : null;
 
         const hymn = it.isHymn ? h('div', { class: 'hymn-box' },
           h('label', { class: 'field' }, h('span', null, '장'),
@@ -1328,9 +1339,10 @@
 
         return h('div', { class: 'card song-edit' },
           h('div', { class: 'card-title' }, h('b', null, `곡 ${idx + 1}`),
-            items.length > 1 || it.songbook_id || it.isHymn || it.title
+            items.length > 1 || it.songbook_id || it.isHymn || it.isCustom || it.title
               ? h('button', { type: 'button', class: 'btn small danger', onclick: () => { items.splice(idx, 1); draw(); } }, '삭제') : null),
           h('label', { class: 'field' }, h('span', null, '찬양곡집 / 찬송가'), sel),
+          custom,
           h('label', { class: 'field' }, h('span', null, '찬양 제목'),
             // 서버에 제목 칸이 아직 없으면(SQL 실행 전) 입력해도 저장되지 않으므로 막아 둠
             h('input', {
@@ -1352,22 +1364,38 @@
 
     // 저장 전에 앱에서 열 수 있는 주소인지 확인(잘린 주소·채널 주소 등은 여기서 알려 줌)
     const badUrl = (u) => u && !jubilUrl(u) && !ytEmbed(u);
+    const bookName = (it) => (it.isCustom ? (it.book || '').trim().replace(/\s+/g, ' ') : '');
     const save = async () => {
-      const out = [];
+      const use = [];
       for (const [i, it] of items.entries()) {
         if ([it.url_all, ...Object.values(it.urls)].some(badUrl)) {
           return toast(`곡 ${i + 1}: 주소를 확인하세요. 유튜브 영상(재생목록) 또는 유빌라테 온라인연습실 주소만 열 수 있습니다.`, true);
         }
         if (!it.isHymn && !it.songbook_id) {
-          if (!it.title.trim() && !it.url_all && !Object.values(it.urls).some(Boolean)) continue; // 빈 곡은 무시
-          return toast(`곡 ${i + 1}: 곡집 또는 찬송가를 고르세요.`, true);
+          if (!bookName(it) && !it.title.trim() && !it.url_all && !Object.values(it.urls).some(Boolean)) continue; // 빈 곡은 무시
+          if (!it.isCustom) return toast(`곡 ${i + 1}: 곡집 또는 찬송가를 고르세요.`, true);
+          if (!bookName(it)) return toast(`곡 ${i + 1}: 곡집 이름을 입력하세요.`, true);
         }
         if (it.isHymn && !it.hymn_no) return toast(`곡 ${i + 1}: 찬송가 장수를 입력하세요.`, true);
-        out.push({
-          ...(it.isHymn ? { hymn_no: it.hymn_no, note: it.tokens.join(', ') } : { songbook_id: it.songbook_id }),
-          title: it.title.trim(), url_all: it.url_all, urls: it.urls,
-        });
+        use.push(it);
       }
+      // 직접 쓴 곡집: 같은 이름이 있으면 그것을 쓰고, 없으면 새로 등록
+      for (const it of use.filter((x) => x.isCustom)) {
+        const name = bookName(it);
+        let b = opt.songbooks.find((x) => x.name.toLowerCase() === name.toLowerCase());
+        if (!b) {
+          const made = await run(() => api('gloria_songbook_save', { p_token: S.token, p_id: null, p_name: name, p_active: true }));
+          if (!made) return;
+          b = { id: made.id, name, active: true };
+          opt.songbooks.unshift(b);
+        }
+        it.songbook_id = b.id;
+        it.isCustom = false;
+      }
+      const out = use.map((it) => ({
+        ...(it.isHymn ? { hymn_no: it.hymn_no, note: it.tokens.join(', ') } : { songbook_id: it.songbook_id }),
+        title: it.title.trim(), url_all: it.url_all, urls: it.urls,
+      }));
       const r = await run(() => api('gloria_event_songs_save', { p_token: S.token, p_event_id: ev.id, p_items: out }));
       if (!r) return;
       // 합쳐 보여 준 오후 쪽 곡은 위에서 함께 저장됐으므로 비움
@@ -1388,7 +1416,7 @@
       const before = (idx >= 0 ? days.slice(0, idx) : days.filter((e) => e.event_date < ev.event_date));
       const src = before.reverse().find((e) => e.songs.length);
       if (!src) return toast('가져올 지난 연습곡이 없습니다.', true);
-      const filled = items.some((it) => it.isHymn || it.songbook_id || it.title || it.url_all);
+      const filled = items.some((it) => it.isHymn || it.songbook_id || bookName(it) || it.title || it.url_all);
       if (!window.confirm(`${songDayTitle(src)}의 연습곡 ${src.songs.length}개를 가져올까요?` + (filled ? '\n지금 입력한 내용은 바뀝니다.' : ''))) return;
       items.splice(0, items.length, ...src.songs.map((x) => ({
         songbook_id: x.songbook_id, title: x.title || '', hymn_no: x.hymn_no, isHymn: !!x.hymn_no,
@@ -1401,7 +1429,7 @@
 
     close = openSheet(`${songDayTitle(ev)} · 연습곡`, h('div', null,
       h('button', { type: 'button', class: 'btn block', style: 'margin-bottom:12px', onclick: copyPrev }, icon('copy'), '지난 일정 곡 가져오기'),
-      !opt.songbooks.some((b) => b.active) ? h('div', { class: 'notice warn', style: 'margin:0 0 10px' }, '사용 중인 찬양곡집이 없습니다. [찬양곡집 관리]에서 먼저 등록하세요. (찬송가는 바로 쓸 수 있습니다)') : null,
+      !opt.songbooks.some((b) => b.active) ? h('div', { class: 'notice warn', style: 'margin:0 0 10px' }, '사용 중인 찬양곡집이 없습니다. 곡집 선택에서 [직접 입력]을 고르거나 [찬양곡집 관리]에서 등록하세요. (찬송가는 바로 쓸 수 있습니다)') : null,
       box));
     draw();
   }
@@ -1448,7 +1476,7 @@
   // ------------------------------------------------------------------
   // 말씀 첫 화면 (성경구절 · 설교 요약 · 공지사항)
   // ------------------------------------------------------------------
-  const CHURCH = 'icons/church.png?v=46';
+  const CHURCH = 'icons/church.png?v=47';
   function resetWord() { S.wordDate = null; S.notices = null; S.noticeOpen = undefined; S.noticeLimit = 5; }
   const fmtDateKo = (s) => { const d = parseYmd(s); return `${d.getMonth() + 1}월 ${d.getDate()}일 (${WEEK[d.getDay()]})`; };
 

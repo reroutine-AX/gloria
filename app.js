@@ -1126,7 +1126,7 @@
   function ytButton(label, url, primary, title, meta) {
     if (!/^https:\/\//.test(url || '')) return null;
     return h('button', {
-      type: 'button', class: 'btn' + (primary ? ' primary' : '') + ' yt',
+      type: 'button', class: 'btn' + (primary ? ' primary' : '') + ' yt' + (meta && meta.part === 'all' ? ' all' : ''),
       onclick: () => openPlayer(title ? `${title} · ${label}` : label, url, { title, ...(meta || {}) }),
     }, icon('play'), label);
   }
@@ -1250,9 +1250,10 @@
               x.title ? h('div', { class: 'song-book' }, songBook(x)) : null,
               h('div', { class: 'song-title' }, songTitle(x)),
               x.note ? h('div', { class: 'song-note' }, x.note) : null),
-            x.url_all ? ytButton('악보·음원 보기', x.url_all, true, songTitle(x), { eventId: x.event_id, part: 'all' }) : null),
+            h('div', { class: 'song-btns' },
+              x.url_all ? ytButton('악보·음원 보기', x.url_all, true, songTitle(x), { eventId: x.event_id, part: 'all' }) : null,
+              mine ? ytButton(`내 파트(${PART_NAME[myPart]})`, mine, !x.url_all, songTitle(x), { eventId: x.event_id, part: myPart }) : null)),
           h('div', { class: 'song-links' },
-            mine ? ytButton(`내 파트(${PART_NAME[myPart]})`, mine, !x.url_all, songTitle(x), { eventId: x.event_id, part: myPart }) : null,
             // 대원은 내 파트만, 관리자·지휘자·반주자는 모든 파트 음원 버튼
             isAdmin || !takesAttendance(S.selfPart) ? partUrls.filter(([k]) => k !== myPart).map(([k, u]) => ytButton(PART_NAME[k], u, false, songTitle(x), { eventId: x.event_id, part: k })) : null));
       }) : h('div', { class: 'muted small' }, '아직 연습곡이 없습니다.')));

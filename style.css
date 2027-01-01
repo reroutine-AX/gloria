@@ -157,6 +157,8 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--primary); o
 .song:first-of-type { border-top: 0; padding-top: 4px; }
 .song-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .song-text { flex: 1; min-width: 0; }
+.song-btns { flex: none; display: flex; flex-direction: column; gap: 8px; } /* 제목 오른쪽: 악보·음원 보기, 내 파트 */
+.song-btns:empty { display: none; }
 .song-book { font-size: 14px; color: var(--muted); font-weight: 600; }
 .song-title { color: var(--song); font-size: 24px; font-weight: 800; line-height: 1.3; word-break: keep-all; overflow-wrap: anywhere; }
 .song-note { margin-top: 2px; font-size: 16px; color: var(--muted); font-weight: 600; }
@@ -164,7 +166,8 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--primary); o
 .song-links:empty { display: none; }
 .btn.yt { min-height: 50px; font-size: 17px; }
 /* 악보·음원 보기: 제목 오른쪽, 찬양대 마크와 같은 금색(다크 모드에서도 글자는 짙은 남색) */
-.song-head .btn.yt { flex: none; min-height: 46px; padding: 8px 12px; font-size: 15px; white-space: nowrap; background: #e6bf66; border-color: #d3a044; color: #1b1f2e; }
+.song-head .btn.yt { flex: none; min-height: 46px; padding: 8px 12px; font-size: 15px; white-space: nowrap; }
+.song-head .btn.yt.all { background: #e6bf66; border-color: #d3a044; color: #1b1f2e; }
 @media (max-width: 350px) { .song-head .btn.yt { width: 122px; white-space: normal; word-break: keep-all; line-height: 1.25; } .song-title { font-size: 21px; } }
 body.no-scroll { overflow: hidden; }
 .stat-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px; }

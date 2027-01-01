@@ -94,7 +94,7 @@
     roster: null,
     draft: new Map(),    // member_id -> true/false/null (변경분)
     // 통계
-    statPreset: 'month',
+    statPreset: 'term',
     statFrom: null,
     statTo: null,
     statPart: null,
@@ -108,7 +108,7 @@
     proxyParts: [],      // 오늘 대리 체크를 맡은 파트
     proxyEvents: [],
     proxyPart: null,
-    myPreset: '3m',
+    myPreset: 'term',
     // 대원
     memberPart: null,
     memberShowEnded: false,
@@ -194,6 +194,8 @@
   const fmtDateLong = (s) => { const d = parseYmd(s); return `${d.getFullYear()}년 ${d.getMonth() + 1}월 ${d.getDate()}일 (${WEEK[d.getDay()]})`; };
   const monthStart = (s) => s.slice(0, 7) + '-01';
   const monthEnd = (s) => { const d = parseYmd(monthStart(s)); d.setMonth(d.getMonth() + 1); d.setDate(0); return ymd(d); };
+  // 찬양대 1년: 11월 1일 ~ 다음 해 10월 31일
+  const termRange = (s) => { const y = Number(s.slice(0, 4)) - (s.slice(5, 7) < '11' ? 1 : 0); return [`${y}-11-01`, `${y + 1}-10-31`]; };
   const addMonths = (s, n) => { const d = parseYmd(monthStart(s)); d.setMonth(d.getMonth() + n); return ymd(d); };
 
   function rateOf(present, absent) {
@@ -1789,7 +1791,7 @@
       case 'month': return [monthStart(t), monthEnd(t)];
       case 'prev': { const p = addMonths(t, -1); return [p, monthEnd(p)]; }
       case '3m': return [addMonths(t, -2), monthEnd(t)];
-      case 'year': return [t.slice(0, 4) + '-01-01', t.slice(0, 4) + '-12-31'];
+      case 'term': return termRange(t);
       default: return [S.statFrom || monthStart(t), S.statTo || t];
     }
   }
@@ -1800,7 +1802,7 @@
     const data = await run(() => api('gloria_stats', { p_token: S.token, p_from: from, p_to: to, p_part: isAdmin ? S.statPart : null }));
     if (S.tab !== 'stats') return;
 
-    const presets = chips([['month', '이번 달'], ['prev', '지난 달'], ['3m', '최근 3개월'], ['year', '올해'], ['custom', '직접 선택']],
+    const presets = chips([['term', '11월~10월'], ['month', '이번 달'], ['prev', '지난 달'], ['3m', '최근 3개월'], ['custom', '직접 선택']],
       S.statPreset, (v) => {
         S.statPreset = v;
         if (v === 'custom' && !S.statFrom) { [S.statFrom, S.statTo] = [monthStart(today()), today()]; }
@@ -1813,7 +1815,7 @@
 
     const filters = h('div', { class: 'card' }, presets, custom,
       isAdmin ? partChips(S.statPart, (p) => { S.statPart = p; renderStats(); }) : null,
-      h('div', { class: 'muted small' }, `${fmtDateLong(from)} ~ ${fmtDateLong(data ? data.to : to)}`));
+      h('div', { class: 'muted small' }, `${fmtDateLong(from)} ~ ${fmtDateLong(data && S.statPreset !== 'term' ? data.to : to)}`));
 
     if (!data) return view(h('h1', null, '출석 통계'), filters, h('div', { class: 'empty' }, '불러오지 못했습니다.'));
 
@@ -2379,7 +2381,7 @@
     switch (S.myPreset) {
       case 'month': return [monthStart(t), monthEnd(t)];
       case '3m': return [addMonths(t, -2), monthEnd(t)];
-      case 'year': return [t.slice(0, 4) + '-01-01', t.slice(0, 4) + '-12-31'];
+      case 'term': return termRange(t);
       default: return [addDays(t, -3650), t]; // 전체 (실제 계산은 서버에서 본인 시작일부터)
     }
   }
@@ -2392,7 +2394,7 @@
     const [from, to] = myRange();
     const d = await run(() => api('gloria_my_status', { p_token: S.token, p_from: from, p_to: to }));
     if (S.tab !== 'mine') return;
-    const presets = chips([['month', '이번 달'], ['3m', '최근 3개월'], ['year', '올해'], ['all', '전체']],
+    const presets = chips([['term', '11월~10월'], ['month', '이번 달'], ['3m', '최근 3개월'], ['all', '전체']],
       S.myPreset, (v) => { S.myPreset = v; renderMine(); });
     if (!d) return view(h('h1', null, '내 출석'), h('div', { class: 'card' }, presets), h('div', { class: 'empty' }, '불러오지 못했습니다.'));
 
@@ -2406,7 +2408,8 @@
         h('h2', null, m.name, h('span', { class: 'tag part' }, PART_NAME[m.part])),
         h('span', { class: 'muted small' }, `시작 ${m.start_date}`)),
       presets,
-      h('div', { class: 'muted small' }, d.from <= d.to ? `${fmtDateLong(d.from)} ~ ${fmtDateLong(d.to)}` : '이 기간에는 대상 일정이 없습니다.'));
+      h('div', { class: 'muted small' }, S.myPreset === 'term' ? `${fmtDateLong(from)} ~ ${fmtDateLong(to)}`
+        : d.from <= d.to ? `${fmtDateLong(d.from)} ~ ${fmtDateLong(d.to)}` : '이 기간에는 대상 일정이 없습니다.'));
 
     const big = h('div', { class: 'big-stats' },
       h('div', null, h('b', null, r == null ? '-' : `${r}%`), h('span', null, '내 출석률')),

@@ -28,6 +28,7 @@
   const SPECIAL_PRESETS = ['새벽예배', '금요예배', '성탄예배', '송구영신예배', '부흥회', '특별연습'];
   const WEEK = ['일', '월', '화', '수', '목', '금', '토'];
   const STORE_KEY = 'gloria.session.v1';
+  const WORD_KEY = 'gloria.word.latest';   // 앱을 열 때 [말씀] 탭이 늦게 나타나지 않게 기억
 
   const ERR = {
     AUTH_REQUIRED: '로그인이 만료되었습니다. 다시 로그인해 주세요.',
@@ -60,6 +61,13 @@
     EDIT_EXPIRED: '일정 날짜로부터 7일이 지나 파트장은 수정할 수 없습니다. 지휘자·총무에게 요청하세요.',
     BAD_URL: '유튜브 또는 유빌라테 온라인연습실(jubil2018.cafe24.com) 주소만 넣을 수 있습니다.',
     BAD_SONG: '곡집을 고르거나 찬송가 장수를 입력해 주세요.',
+    NO_VERSE: '성경구절과 어디 말씀인지를 입력해 주세요.',
+    DUPLICATE_WORD_DATE: '그 날짜의 말씀이 이미 있습니다. 화살표로 찾아 [이 말씀 고치기]를 누르세요.',
+    NO_WORD: '말씀을 찾을 수 없습니다. 화면을 새로 열어 주세요.',
+    NO_NOTICE: '공지를 찾을 수 없습니다. 화면을 새로 열어 주세요.',
+    NO_TITLE: '제목을 입력해 주세요.',
+    BAD_BODY: '글 내용을 읽지 못했습니다. 다시 입력해 주세요.',
+    BODY_TOO_LONG: '글이 너무 깁니다. 조금 줄여 주세요.',
     DUPLICATE_NAME: '이미 있는 이름입니다.',
     NO_DELEGATION: '오늘 이 파트의 대리 체크 권한이 없습니다.',
     NO_MEMBER_PIN: '개인 PIN이 없는 대원은 대리인으로 지정할 수 없습니다.',
@@ -109,6 +117,13 @@
     month: null,
     // 연습곡
     songPast: false,
+    // 말씀 첫 화면
+    hasWords: false,     // 서버에 말씀 기능이 있으면 true (schema.sql 실행 전에는 탭을 숨기고 연습곡부터 보여 줌)
+    wordLatest: null,    // 가장 최근 말씀 날짜
+    wordDate: null,      // 보고 있는 날짜(null = 최신)
+    notices: null,
+    noticeOpen: undefined,   // 펼친 공지(undefined = 처음에는 가장 최근 공지, null = 모두 접음)
+    noticeLimit: 3,
   };
 
   // ------------------------------------------------------------------
@@ -149,6 +164,13 @@
     book: 'M12 6c-2-1.5-5-2-9-2v14c4 0 7 .5 9 2 2-1.5 5-2 9-2V4c-4 0-7 .5-9 2zM12 6v14',
     tag: 'M3 4v8l9 9 8-8-9-9zM7.5 8.5h.01',
     copy: 'M8 8h12v13H8zM16 8V3H4v13h4',
+    left: 'M15 5l-7 7 7 7',
+    right: 'M9 5l7 7-7 7',
+    down: 'M6 9l6 6 6-6',
+    plus: 'M12 5v14M5 12h14',
+    edit: 'M4 20l1-4L16 5l3 3L8 19zM14 7l3 3',
+    list: 'M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01',
+    undo: 'M8 5L4 9l4 4M4 9h10a5 5 0 0 1 0 10h-3',
     phone: 'M7 2.5h10v19H7zM11 18h2',
   };
   function icon(name) {
@@ -285,16 +307,18 @@
     return chips([[null, '전체'], ...parts], current, onPick);
   }
 
-  function openSheet(title, body) {
+  // canClose: 사용자가 닫으려 할 때 물어보는 함수(쓰던 글 보호). 돌려준 close()는 묻지 않고 닫음
+  function openSheet(title, body, canClose = null) {
     const close = () => { backdrop.remove(); document.removeEventListener('keydown', onKey); };
-    const onKey = (e) => { if (e.key === 'Escape') close(); };
+    const ask = () => { if (!canClose || canClose()) close(); };
+    const onKey = (e) => { if (e.key === 'Escape') ask(); };
     const backdrop = h('div', {
       class: 'sheet-backdrop',
-      onclick: (e) => { if (e.target === backdrop) close(); },
+      onclick: (e) => { if (e.target === backdrop) ask(); },
     }, h('div', { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
       h('div', { class: 'sheet-head' },
         h('h2', null, title),
-        h('button', { type: 'button', class: 'icon-btn', 'aria-label': '닫기', onclick: () => close() }, '✕')),
+        h('button', { type: 'button', class: 'icon-btn', 'aria-label': '닫기', onclick: ask }, '✕')),
       body));
     document.addEventListener('keydown', onKey);
     document.body.append(backdrop);
@@ -322,6 +346,7 @@
   // ------------------------------------------------------------------
   const STAFF = ['soprano', 'alto', 'tenor', 'bass', 'admin'];
   const TABS = {
+    word: { label: '말씀', ico: 'book', render: renderWord, any: true },
     check: { label: '출석', ico: 'check', render: renderCheck, roles: STAFF },
     stats: { label: '통계', ico: 'chart', render: renderStats, roles: STAFF },
     proxy: { label: '대리 체크', ico: 'swap', render: renderCheck, proxy: true },
@@ -335,13 +360,22 @@
   const isStaff = () => STAFF.includes(S.role);
   const canSee = (t) => !!t
     && (t.any ? true : t.proxy ? S.isMember && S.proxyParts.length > 0 : t.self ? S.isMember : t.roles.includes(S.role))
+    && (t !== TABS.word || S.hasWords)
     && (!t.attend || takesAttendance(S.selfPart))
     && (!S.mustChange || t === TABS.account);
   // 임원은 탭이 많아지므로 [내 정보]를 탭바에서 빼고 [내 출석] 화면의 버튼·이름표로 들어감
   // (지휘자·반주자는 [내 출석]이 없으므로 그 자리에 [내 정보]를 둠)
   const inTabbar = (key, t) => canSee(t) && !(key === 'account' && isStaff() && canSee(TABS.mine));
-  // 로그인 후 첫 화면: 관리자를 포함해 모두 연습곡 (PIN 선택 전에는 내 정보)
-  const homeTab = () => (S.mustChange ? 'account' : 'songs');
+  // 로그인 후 첫 화면: 모두 말씀 (PIN 선택 전에는 내 정보, 올린 말씀이 아직 없으면 연습곡)
+  const homeTab = () => (S.mustChange ? 'account' : S.hasWords && S.wordLatest ? 'word' : 'songs');
+  // 말씀 기능이 서버에 있는지, 올린 말씀이 있는지 확인
+  async function checkWords() {
+    try {
+      S.wordLatest = (await api('gloria_word', {}, { silent: true })).latest;
+      S.hasWords = true;
+      try { localStorage.setItem(WORD_KEY, S.wordLatest || ''); } catch (_) { /* 저장 불가 */ }
+    } catch (_) { /* 서버 기능이 없거나 연결 오류: 지금 값 그대로(처음이면 연습곡부터) */ }
+  }
   // 대리인: 오늘 맡은 파트 확인 (개인 로그인만)
   async function loadProxy() {
     if (!S.isMember || S.mustChange || !S.token) { S.proxyParts = []; S.proxyEvents = []; return; }
@@ -375,12 +409,14 @@
           'aria-current': S.tab === key ? 'page' : null,
           onclick: () => go(key),
         }, icon(t.ico), t.label)));
+    inner.classList.toggle('many', inner.childElementCount > 7);
     $('#tabbar').replaceChildren(inner);
   }
 
   function go(tab) {
     if (tab !== S.tab && !confirmLeave()) return;
     S.tab = tab;
+    if (tab === 'word') resetWord();
     renderShell();
     window.scrollTo(0, 0);
     render();
@@ -416,7 +452,7 @@
   function renderNotConfigured() {
     view(h('div', { class: 'login' },
       h('div', { class: 'login-head' },
-        h('img', { class: 'login-logo', src: 'icons/mark.svg?v=39', alt: '' }),
+        h('img', { class: 'login-logo', src: 'icons/mark.svg?v=44', alt: '' }),
         h('h1', null, '글로리아 출석')),
       h('div', { class: 'card' },
         h('h2', null, '서버 연결 설정이 필요합니다'),
@@ -438,7 +474,8 @@
       S.proxyParts = []; S.proxyEvents = [];
       S.part = null; S.eventId = null; S.statPart = null;
       store({ token: r.token, role: r.role, name: S.name, mustChange: S.mustChange, isMember: S.isMember, part: S.selfPart, ...extra });
-      loadProxy().then(() => {
+      resetWord();
+      Promise.all([loadProxy(), checkWords()]).then(() => {
         S.tab = homeTab();
         renderShell();
         render();
@@ -457,9 +494,15 @@
       enter(r);
     };
 
+    // 로그인 없이 보기: 올린 말씀이 있을 때만 버튼이 나타남
+    const wordBtn = h('button', { type: 'button', class: 'btn block', onclick: () => { resetWord(); window.scrollTo(0, 0); renderPublicWord(); } },
+      icon('book'), '로그인 없이 말씀 보기');
+    wordBtn.hidden = !S.wordLatest;
+    checkWords().then(() => { wordBtn.hidden = !S.wordLatest; });
+
     view(h('div', { class: 'login' },
       h('div', { class: 'login-head' },
-        h('img', { class: 'login-logo', src: 'icons/mark.svg?v=39', alt: '' }),
+        h('img', { class: 'login-logo', src: 'icons/mark.svg?v=44', alt: '' }),
         h('h1', null, '글로리아 찬양대'),
         h('div', { class: 'muted' }, '세한교회 · 출석체크')),
       h('form', { class: 'card', onsubmit: submit },
@@ -467,12 +510,14 @@
         emergency ? null : h('label', { class: 'field' }, h('span', null, '이름'), nameInput),
         h('label', { class: 'field' }, h('span', null, emergency ? '관리자 PIN' : '개인 PIN'), pin),
         h('button', { type: 'submit', class: 'btn primary block' }, '로그인')),
+      wordBtn,
       h('p', { class: 'muted small center' },
         emergency ? '처음 설정할 때나 개인 PIN을 잊었을 때만 씁니다. 평소에는 관리자도 이름과 개인 PIN으로 로그인하세요.'
                   : '대원·파트장·임원 모두 이름과 개인 PIN으로 로그인합니다. 처음 PIN은 휴대폰 번호 뒷 4자리 등 안내받은 번호이며, 첫 로그인 때 새 PIN으로 바꾸거나 그대로 쓸 수 있습니다.'),
       h('div', { class: 'center' },
         h('button', { type: 'button', class: 'login-alt', onclick: () => renderLogin(!emergency) },
-          emergency ? '← 개인 PIN으로 로그인' : '비상용 관리자 로그인'))));
+          emergency ? '← 개인 PIN으로 로그인' : '비상용 관리자 로그인')),
+      h('img', { class: 'login-photo', src: CHURCH, alt: '' })));
   }
 
   async function logout(callServer = true) {
@@ -482,6 +527,7 @@
     }
     S.token = null; S.role = null; S.name = null; S.mustChange = false; S.canKeepPin = false; S.isMember = false; S.selfPart = null; S.myInfo = null;
     S.proxyParts = []; S.proxyEvents = []; S.proxyPart = null; S.draft.clear(); S.roster = null;
+    resetWord();
     autoReset();
     store(null);
     renderShell();
@@ -1365,6 +1411,288 @@
   });
 
   // ------------------------------------------------------------------
+  // 말씀 첫 화면 (성경구절 · 설교 요약 · 공지사항)
+  // ------------------------------------------------------------------
+  const CHURCH = 'icons/church.png?v=44';
+  function resetWord() { S.wordDate = null; S.notices = null; S.noticeOpen = undefined; S.noticeLimit = 3; }
+  const fmtDateKo = (s) => { const d = parseYmd(s); return `${d.getMonth() + 1}월 ${d.getDate()}일 (${WEEK[d.getDay()]})`; };
+
+  // 웹에디터 글은 HTML이 아니라 문단 목록으로 저장: [{ t: 'p'|'h'|'li', s: [[글, 굵게], …] }]
+  function richNodes(blocks) {
+    const out = [];
+    let ul = null;
+    for (const b of Array.isArray(blocks) ? blocks : []) {
+      const kids = (b.s || []).map(([text, bold]) => (bold ? h('b', null, text) : text));
+      if (b.t === 'li') {
+        if (!ul) out.push(ul = h('ul'));
+        ul.append(h('li', null, kids));
+      } else {
+        ul = null;
+        out.push(h(b.t === 'h' ? 'h2' : 'p', null, kids));
+      }
+    }
+    return out;
+  }
+  function readRich(root) {
+    const out = [];
+    let cur = null;
+    const flush = () => {
+      if (cur && cur.s.some(([x]) => x.trim())) {
+        cur.s[0][0] = cur.s[0][0].trimStart();
+        const last = cur.s[cur.s.length - 1];
+        last[0] = last[0].trimEnd();
+        cur.s = cur.s.filter(([x]) => x);
+        out.push(cur);
+      }
+      cur = null;
+    };
+    const walk = (node, t, bold) => {
+      for (const c of node.childNodes) {
+        if (c.nodeType === 3) {
+          const text = c.data.replace(/[\s\u00a0]+/g, ' ');
+          if (!text) continue;
+          cur = cur || { t, s: [] };
+          const b = bold && t !== 'h';
+          const last = cur.s[cur.s.length - 1];
+          if (last && last[1] === b) last[0] += text; else cur.s.push([text, b]);
+        } else if (c.nodeType === 1) {
+          const tag = c.tagName;
+          if (tag === 'BR') { flush(); continue; }
+          const w = c.style.fontWeight;
+          const b = tag === 'B' || tag === 'STRONG' || w === 'bold' || Number(w) >= 600 || (bold && !(w === 'normal' || Number(w) < 600 && w !== ''));
+          if (/^(P|DIV|H[1-6]|UL|OL|LI|BLOCKQUOTE)$/.test(tag)) {
+            flush();
+            walk(c, /^H/.test(tag) ? 'h' : tag === 'LI' ? 'li' : t, b);
+            flush();
+          } else walk(c, t, b);
+        }
+      }
+    };
+    walk(root, 'p', false);
+    flush();
+    return out;
+  }
+
+  // 간단한 웹에디터: 소제목 · 굵게 · 목록 · 되돌리기. 붙여넣기는 글만 가져옴
+  function richEditor(blocks, label) {
+    const area = h('div', { class: 'rich rich-area', contenteditable: 'true', role: 'textbox', 'aria-multiline': 'true', 'aria-label': label });
+    const nodes = richNodes(blocks);
+    area.append(...(nodes.length ? nodes : [h('p', null, h('br'))]));
+    const cmd = (name, val) => {
+      area.focus();
+      document.execCommand('defaultParagraphSeparator', false, 'p');
+      document.execCommand('styleWithCSS', false, false);
+      document.execCommand(name, false, val);
+      mark();
+    };
+    const inHead = () => /^h\d$/i.test(document.queryCommandValue('formatBlock'));
+    const tool = (name, kid, fn) => h('button', {
+      type: 'button', 'aria-label': name, title: name,
+      onmousedown: (e) => e.preventDefault(),   // 글 선택이 풀리지 않게
+      onclick: fn,
+    }, kid);
+    const bHead = tool('소제목', '소제목', () => cmd('formatBlock', inHead() ? '<p>' : '<h2>'));
+    const bBold = tool('굵게', h('b', null, '굵게'), () => cmd('bold'));
+    const bList = tool('목록', icon('list'), () => cmd('insertUnorderedList'));
+    const bUndo = tool('되돌리기', icon('undo'), () => cmd('undo'));
+    const mark = () => {
+      const on = (b, v) => { b.classList.toggle('on', v); b.setAttribute('aria-pressed', String(v)); };
+      const head = inHead();
+      on(bHead, head);
+      on(bBold, !head && document.queryCommandState('bold'));
+      on(bList, document.queryCommandState('insertUnorderedList'));
+    };
+    for (const ev of ['keyup', 'mouseup', 'focus']) area.addEventListener(ev, mark);
+    area.addEventListener('focus', () => document.execCommand('defaultParagraphSeparator', false, 'p'));
+    area.addEventListener('paste', (e) => {
+      e.preventDefault();
+      const text = (e.clipboardData || window.clipboardData).getData('text/plain').replace(/\r\n?/g, '\n').replace(/\n{2,}/g, '\n');
+      document.execCommand('insertText', false, text);
+    });
+    area.addEventListener('drop', (e) => e.preventDefault());
+    return {
+      el: h('div', { class: 'rich-box' }, h('div', { class: 'rich-tools', role: 'toolbar', 'aria-label': '글 꾸미기' }, bHead, bBold, bList, bUndo), area),
+      read: () => readRich(area),
+    };
+  }
+
+  // 성경구절 칸: 6줄이 넘으면 칸 안에서 스크롤(끝까지 읽으면 안내가 사라짐)
+  function verseBox(w) {
+    const box = h('div', { class: 'verse' }, w.verse);
+    const hint = h('p', { class: 'verse-hint' }, icon('down'), '밀어 올리면 이어집니다');
+    const onScroll = () => {
+      const end = box.scrollTop + box.clientHeight >= box.scrollHeight - 8;
+      box.classList.toggle('more', !end);
+      hint.style.visibility = end ? 'hidden' : '';
+    };
+    const fit = () => {
+      if (!box.isConnected) return window.removeEventListener('resize', fit);
+      box.classList.remove('long', 'more');
+      const long = box.scrollHeight > 6 * parseFloat(getComputedStyle(box).lineHeight) + 4;
+      hint.hidden = !long;
+      box.classList.toggle('long', long);
+      if (long) {
+        box.setAttribute('tabindex', '0'); box.setAttribute('role', 'region'); box.setAttribute('aria-label', '성경구절');
+        onScroll();
+      } else for (const a of ['tabindex', 'role', 'aria-label']) box.removeAttribute(a);
+    };
+    hint.hidden = true;
+    box.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', fit);
+    requestAnimationFrame(fit);
+    return h('section', { class: 'verse-wrap' }, box, hint, h('p', { class: 'verse-ref' }, w.verse_ref));
+  }
+  const sermonCard = (w) => (w.sermon_title || (w.sermon || []).length ? h('article', { class: 'card sermon' },
+    h('p', { class: 'sermon-label' }, '설교말씀 요약'),
+    w.sermon_title ? h('h1', null, w.sermon_title) : null,
+    h('div', { class: 'rich' }, richNodes(w.sermon))) : null);
+
+  // 날짜와 화살표 + 구절 + 설교 요약 (move = 날짜를 바꿔 다시 그리는 함수)
+  function wordParts(d, move) {
+    const w = d.word;
+    const arrow = (name, ico, date) => h('button', {
+      type: 'button', class: 'word-arrow', 'aria-label': name, disabled: !date, onclick: () => { S.wordDate = date; move(); },
+    }, icon(ico));
+    return [
+      h('div', { class: 'word-nav' },
+        arrow('이전 말씀', 'left', d.prev),
+        h('div', { class: 'word-date' }, h('span', null, fmtDateKo(w.word_date)), w.word_date === d.latest ? h('span', { class: 'word-new' }, '최신') : null),
+        arrow('다음 말씀', 'right', d.next)),
+      verseBox(w), sermonCard(w)];
+  }
+  const wordPage = (...kids) => h('div', { class: 'word-page' }, h('img', { class: 'word-photo', src: CHURCH, alt: '' }), kids);
+
+  let wordSeq = 0;
+  async function renderWord() {
+    const seq = ++wordSeq;
+    const isAdmin = S.role === 'admin';
+    const [d, n] = await Promise.all([
+      run(() => api('gloria_word', { p_date: S.wordDate })),
+      S.notices || run(() => api('gloria_notices', { p_token: S.token, p_limit: S.noticeLimit })),
+    ]);
+    if (S.tab !== 'word' || !S.token || seq !== wordSeq) return;
+    if (d) S.wordLatest = d.latest;
+    S.notices = n || null;
+    view(wordPage(
+      isAdmin ? h('div', { class: 'btn-row word-admin' },
+        h('button', { type: 'button', class: 'btn primary', onclick: () => wordEditor(null) }, icon('plus'), '새 말씀 올리기'),
+        d && d.word ? h('button', { type: 'button', class: 'btn', onclick: () => wordEditor(d.word) }, icon('edit'), '이 말씀 고치기') : null) : null,
+      !d ? h('div', { class: 'card empty' }, '말씀을 불러오지 못했습니다.')
+        : d.word ? wordParts(d, renderWord) : h('div', { class: 'card empty' }, '아직 올린 말씀이 없습니다.'),
+      noticeCard(n, isAdmin)));
+  }
+
+  // 로그인하지 않은 사람: 말씀만(공지는 숨김)
+  async function renderPublicWord() {
+    const seq = ++wordSeq;
+    const d = await run(() => api('gloria_word', { p_date: S.wordDate }));
+    if (S.token || seq !== wordSeq || !d || !d.word) return;
+    view(wordPage(wordParts(d, renderPublicWord),
+      h('button', { type: 'button', class: 'btn primary block', onclick: () => { window.scrollTo(0, 0); renderLogin(); } }, '로그인 화면으로')));
+  }
+
+  function noticeCard(n, isAdmin) {
+    const box = h('section', { class: 'card notices' });
+    if (S.noticeOpen === undefined && n && n.items.length) S.noticeOpen = n.items[0].id;
+    const draw = () => box.replaceChildren(...[
+      h('div', { class: 'card-title' }, h('h2', null, '공지사항'),
+        isAdmin ? h('button', { type: 'button', class: 'btn small', onclick: () => noticeEditor(null) }, icon('plus'), '공지 올리기') : null),
+      !n ? h('div', { class: 'empty' }, '공지를 불러오지 못했습니다.')
+        : !n.items.length ? h('div', { class: 'empty' }, '올린 공지가 없습니다.') : null,
+      ...(n ? n.items : []).map((x) => {
+        const open = S.noticeOpen === x.id;
+        return h('div', { class: 'notice-item' },
+          h('button', { type: 'button', class: 'notice-head', 'aria-expanded': String(open), onclick: () => { S.noticeOpen = open ? null : x.id; draw(); } },
+            h('span', { class: 'nt' }, x.title), h('span', { class: 'nd' }, fmtDate(x.date))),
+          open ? h('div', { class: 'notice-body rich' }, richNodes(x.body),
+            isAdmin ? h('button', { type: 'button', class: 'btn small', onclick: () => noticeEditor(x) }, icon('edit'), '이 공지 고치기') : null) : null);
+      }),
+      n && n.total > n.items.length ? h('button', { type: 'button', class: 'notice-more', onclick: async () => {
+        const r = await run(() => api('gloria_notices', { p_token: S.token, p_limit: S.noticeLimit + 20 }));
+        if (r) { S.noticeLimit += 20; S.notices = n = r; draw(); }
+      } }, '지난 공지 더 보기') : null,
+    ].filter(Boolean));
+    draw();
+    return box;
+  }
+
+  // 올리기 화면 공통: 입력 → [미리보기] ↔ [올리기], 고칠 때는 [삭제]
+  function postEditor({ title, fields, value, preview, check, save, remove, isNew }) {
+    const first = JSON.stringify(value());
+    let done = false;
+    const pv = h('div', { class: 'post-preview' });
+    pv.hidden = true;
+    const send = async () => {
+      const bad = check(value());
+      if (bad) return toast(bad, true);
+      if (await run(() => save(value()))) finish(isNew ? '올렸습니다.' : '고쳤습니다.');
+    };
+    const finish = (msg) => { done = true; close(); toast(msg); S.notices = null; if (S.tab === 'word') renderWord(); };
+    const pvBtn = h('button', { type: 'button', class: 'btn', onclick: () => {
+      const show = pv.hidden;
+      if (show) pv.replaceChildren(...preview(value()).filter(Boolean));
+      pv.hidden = !show; form.hidden = show;
+      pvBtn.textContent = show ? '다시 고치기' : '미리보기';
+      const sheet = form.closest('.sheet'); if (sheet) sheet.scrollTop = 0;
+    } }, '미리보기');
+    const form = h('div', null, fields, isNew ? null : h('button', { type: 'button', class: 'btn danger block', onclick: async () => {
+      if (!window.confirm('삭제할까요? 되돌릴 수 없습니다.')) return;
+      if (await run(remove)) finish('삭제했습니다.');
+    } }, '삭제'));
+    const close = openSheet(title, h('div', null, form, pv,
+      h('div', { class: 'btn-row post-foot' }, pvBtn, h('button', { type: 'button', class: 'btn primary', style: 'flex:2', onclick: send }, isNew ? '올리기' : '저장'))),
+    () => done || JSON.stringify(value()) === first || window.confirm('쓰던 글이 사라집니다. 닫을까요?'));
+  }
+
+  // 새 글의 날짜: 가까운 주일(일~수요일은 지난 주일, 목~토요일은 다가오는 주일)
+  const nearSunday = () => { const t = today(); const k = parseYmd(t).getDay(); return addDays(t, k <= 3 ? -k : 7 - k); };
+
+  function wordEditor(w) {
+    const date = h('input', { type: 'date', value: w ? w.word_date : nearSunday() });
+    const verse = h('textarea', { maxlength: '3000', rows: '4', placeholder: '말씀 본문. 줄을 바꾸면 그대로 보입니다.', value: w ? w.verse : '' });
+    const ref = h('input', { type: 'text', maxlength: '60', autocomplete: 'off', placeholder: '예: 시편 100:4 (개역한글)', value: w ? w.verse_ref : '' });
+    const st = h('input', { type: 'text', maxlength: '80', autocomplete: 'off', value: (w && w.sermon_title) || '' });
+    const ed = richEditor(w && w.sermon, '설교말씀 요약');
+    const field = (l, el) => h('label', { class: 'field' }, h('span', null, l), el);
+    postEditor({
+      title: w ? '말씀 고치기' : '말씀 올리기', isNew: !w,
+      fields: [
+        field('날짜', date), field('성경구절', verse), field('어디 말씀인가요 (번역본 이름도 함께)', ref), field('설교 제목', st),
+        h('div', { class: 'field-rich' }, h('span', null, '설교말씀 요약'), ed.el),
+        h('p', { class: 'muted small' }, '올리면 바로 보입니다. 로그인하지 않은 사람도 볼 수 있으니 개인 사정이나 연락처는 쓰지 마세요.')],
+      value: () => ({ word_date: date.value, verse: verse.value.trim(), verse_ref: ref.value.trim(), sermon_title: st.value.trim(), sermon: ed.read() }),
+      check: (v) => (!v.word_date ? ERR.BAD_DATE : !v.verse || !v.verse_ref ? ERR.NO_VERSE : ''),
+      preview: (v) => [h('p', { class: 'word-date' }, v.word_date ? fmtDateKo(v.word_date) : ''), verseBox(v), sermonCard(v)],
+      save: async (v) => {
+        const r = await api('gloria_word_save', { p_token: S.token, p_id: w ? w.id : null, p_date: v.word_date, p_verse: v.verse, p_verse_ref: v.verse_ref, p_sermon_title: v.sermon_title, p_sermon: v.sermon });
+        S.wordDate = v.word_date;
+        return r;
+      },
+      remove: async () => { const r = await api('gloria_word_delete', { p_token: S.token, p_id: w.id }); S.wordDate = null; return r; },
+    });
+  }
+
+  function noticeEditor(n) {
+    const title = h('input', { type: 'text', maxlength: '80', autocomplete: 'off', value: n ? n.title : '' });
+    const ed = richEditor(n && n.body, '공지 내용');
+    postEditor({
+      title: n ? '공지 고치기' : '공지 올리기', isNew: !n,
+      fields: [h('label', { class: 'field' }, h('span', null, '제목'), title),
+        h('div', { class: 'field-rich' }, h('span', null, '내용'), ed.el),
+        h('p', { class: 'muted small' }, '공지는 로그인한 사람에게만 보입니다.')],
+      value: () => ({ title: title.value.trim(), body: ed.read() }),
+      check: (v) => (v.title ? '' : ERR.NO_TITLE),
+      preview: (v) => [h('h2', null, v.title), h('div', { class: 'rich' }, richNodes(v.body))],
+      save: async (v) => {
+        const r = await api('gloria_notice_save', { p_token: S.token, p_id: n ? n.id : null, p_title: v.title, p_body: v.body });
+        S.noticeOpen = r.id;
+        return r;
+      },
+      remove: () => api('gloria_notice_delete', { p_token: S.token, p_id: n.id }),
+    });
+  }
+
+  // ------------------------------------------------------------------
   // 통계
   // ------------------------------------------------------------------
   function statRange() {
@@ -2120,6 +2448,10 @@
       if (S.draft.size) { e.preventDefault(); e.returnValue = ''; }
     });
 
+    try {
+      const k = localStorage.getItem(WORD_KEY);
+      if (k !== null) { S.hasWords = true; S.wordLatest = k || null; }
+    } catch (_) { /* 저장소 사용 불가 */ }
     const saved = restore();
     if (saved && saved.token && CFG.SUPABASE_URL) {
       S.token = saved.token; S.role = saved.role; S.name = saved.name || null; S.mustChange = !!saved.mustChange;
@@ -2134,7 +2466,7 @@
         S.selfPart = me.part || null;
         setMustChange(me.must_change); S.canKeepPin = !!me.can_keep_pin;
         const sv = restore(); if (sv) store({ ...sv, role: me.role, isMember: S.isMember, part: S.selfPart });
-        await loadProxy();
+        await Promise.all([loadProxy(), checkWords()]);
         S.tab = homeTab();
       }
     }

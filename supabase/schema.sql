@@ -215,6 +215,29 @@ create table if not exists gloria.holds (
 );
 create index if not exists holds_member_idx on gloria.holds (member_id, start_date);
 
+-- 첫 화면의 말씀: 날짜마다 하나(성경구절 + 설교 요약). 로그인하지 않은 사람에게도 보임
+--  sermon·body 는 HTML이 아니라 문단 목록(JSON)으로 저장: [{"t":"p|h|li","s":[["글", 굵게여부], …]}]
+create table if not exists gloria.words (
+  id           bigint generated always as identity primary key,
+  word_date    date not null unique,
+  verse        text not null check (length(btrim(verse)) between 1 and 3000),
+  verse_ref    text not null check (length(btrim(verse_ref)) between 1 and 60),
+  sermon_title text check (length(sermon_title) <= 80),
+  sermon       jsonb not null default '[]'::jsonb,
+  created_at   timestamptz not null default now(),
+  updated_at   timestamptz not null default now()
+);
+
+-- 공지사항: 로그인한 사람에게만 보임
+create table if not exists gloria.notices (
+  id         bigint generated always as identity primary key,
+  title      text not null check (length(btrim(title)) between 1 and 80),
+  body       jsonb not null default '[]'::jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists notices_created_idx on gloria.notices (created_at desc, id desc);
+
 -- 대원 개인 로그인 세션은 member_id 를 가짐 (role = 'member' 또는 임원 역할)
 alter table gloria.sessions
   add column if not exists member_id bigint references gloria.members (id) on delete cascade;
@@ -1146,6 +1169,149 @@ begin
   ) into result;
 
   return result;
+end $$;
+
+-- ===== 첫 화면: 말씀 · 공지사항 =====
+
+-- 웹에디터 글 정리: 문단 종류(p·h·li)와 글·굵게만 남기고 나머지는 버림
+create or replace function gloria.clean_blocks(p jsonb)
+returns jsonb language plpgsql immutable
+set search_path = gloria, pg_temp
+as $$
+declare v jsonb;
+begin
+  if p is null or p = 'null'::jsonb then
+    return '[]'::jsonb;
+  end if;
+  if jsonb_typeof(p) <> 'array' then
+    raise exception 'BAD_BODY';
+  end if;
+  if exists (select 1 from jsonb_array_elements(p) b
+              where jsonb_typeof(b) <> 'object' or coalesce(b->>'t', '') not in ('p', 'h', 'li')
+                 or coalesce(jsonb_typeof(b->'s'), '') <> 'array') then
+    raise exception 'BAD_BODY';
+  end if;
+  select coalesce(jsonb_agg(jsonb_build_object('t', x.b->>'t', 's', (
+           select coalesce(jsonb_agg(jsonb_build_array(coalesce(y.s->>0, ''), coalesce(y.s->>1, '') = 'true') order by y.j), '[]'::jsonb)
+             from jsonb_array_elements(x.b->'s') with ordinality y(s, j))) order by x.i), '[]'::jsonb)
+    into v
+    from jsonb_array_elements(p) with ordinality x(b, i);
+  if jsonb_array_length(v) > 300 or length(v::text) > 30000 then
+    raise exception 'BODY_TOO_LONG';
+  end if;
+  return v;
+end $$;
+
+-- 말씀 한 편 + 앞뒤 날짜. p_date 가 없으면 가장 최근 것. 로그인 없이도 볼 수 있음(토큰을 받지 않음)
+create or replace function public.gloria_word(p_date date default null)
+returns json language plpgsql stable security definer
+set search_path = gloria, pg_temp
+as $$
+declare w gloria.words; v_latest date;
+begin
+  select max(word_date) into v_latest from gloria.words;
+  select * into w from gloria.words where word_date <= coalesce(p_date, v_latest) order by word_date desc limit 1;
+  if w.id is null then
+    select * into w from gloria.words order by word_date limit 1;
+  end if;
+  return json_build_object(
+    'word', case when w.id is null then null else json_build_object(
+      'id', w.id, 'word_date', w.word_date, 'verse', w.verse, 'verse_ref', w.verse_ref,
+      'sermon_title', w.sermon_title, 'sermon', w.sermon) end,
+    'latest', v_latest,
+    'prev', (select max(word_date) from gloria.words where word_date < w.word_date),
+    'next', (select min(word_date) from gloria.words where word_date > w.word_date));
+end $$;
+
+create or replace function public.gloria_word_save(
+  p_token uuid, p_id bigint, p_date date, p_verse text, p_verse_ref text, p_sermon_title text, p_sermon jsonb)
+returns json language plpgsql volatile security definer
+set search_path = gloria, pg_temp
+as $$
+declare v_id bigint; v_sermon jsonb;
+begin
+  perform gloria.auth_admin(p_token);
+  if p_date is null then
+    raise exception 'BAD_DATE';
+  end if;
+  if nullif(btrim(p_verse), '') is null or nullif(btrim(p_verse_ref), '') is null then
+    raise exception 'NO_VERSE';
+  end if;
+  v_sermon := gloria.clean_blocks(p_sermon);
+  if p_id is null then
+    insert into gloria.words (word_date, verse, verse_ref, sermon_title, sermon)
+    values (p_date, btrim(p_verse), btrim(p_verse_ref), nullif(btrim(p_sermon_title), ''), v_sermon)
+    returning id into v_id;
+  else
+    update gloria.words
+       set word_date = p_date, verse = btrim(p_verse), verse_ref = btrim(p_verse_ref),
+           sermon_title = nullif(btrim(p_sermon_title), ''), sermon = v_sermon, updated_at = now()
+     where id = p_id returning id into v_id;
+    if v_id is null then
+      raise exception 'NO_WORD';
+    end if;
+  end if;
+  return json_build_object('id', v_id);
+exception when unique_violation then
+  raise exception 'DUPLICATE_WORD_DATE';
+end $$;
+
+create or replace function public.gloria_word_delete(p_token uuid, p_id bigint)
+returns json language plpgsql volatile security definer
+set search_path = gloria, pg_temp
+as $$
+begin
+  perform gloria.auth_admin(p_token);
+  delete from gloria.words where id = p_id;
+  return json_build_object('ok', true);
+end $$;
+
+-- 공지 목록(최근 것부터, 로그인한 누구나)
+create or replace function public.gloria_notices(p_token uuid, p_limit int default 3)
+returns json language plpgsql stable security definer
+set search_path = gloria, pg_temp
+as $$
+begin
+  perform gloria.auth(p_token);
+  return json_build_object(
+    'total', (select count(*) from gloria.notices),
+    'items', coalesce((select json_agg(json_build_object('id', n.id, 'title', n.title, 'body', n.body,
+                                'date', (n.created_at at time zone 'Asia/Seoul')::date) order by n.created_at desc, n.id desc)
+                         from (select * from gloria.notices order by created_at desc, id desc
+                                limit least(greatest(coalesce(p_limit, 3), 1), 200)) n), '[]'::json));
+end $$;
+
+create or replace function public.gloria_notice_save(p_token uuid, p_id bigint, p_title text, p_body jsonb)
+returns json language plpgsql volatile security definer
+set search_path = gloria, pg_temp
+as $$
+declare v_id bigint; v_body jsonb;
+begin
+  perform gloria.auth_admin(p_token);
+  if nullif(btrim(p_title), '') is null then
+    raise exception 'NO_TITLE';
+  end if;
+  v_body := gloria.clean_blocks(p_body);
+  if p_id is null then
+    insert into gloria.notices (title, body) values (btrim(p_title), v_body) returning id into v_id;
+  else
+    update gloria.notices set title = btrim(p_title), body = v_body, updated_at = now()
+     where id = p_id returning id into v_id;
+    if v_id is null then
+      raise exception 'NO_NOTICE';
+    end if;
+  end if;
+  return json_build_object('id', v_id);
+end $$;
+
+create or replace function public.gloria_notice_delete(p_token uuid, p_id bigint)
+returns json language plpgsql volatile security definer
+set search_path = gloria, pg_temp
+as $$
+begin
+  perform gloria.auth_admin(p_token);
+  delete from gloria.notices where id = p_id;
+  return json_build_object('ok', true);
 end $$;
 
 -- ===== 연습곡 · 찬양곡집 =====

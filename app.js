@@ -123,7 +123,7 @@
     wordDate: null,      // 보고 있는 날짜(null = 최신)
     notices: null,
     noticeOpen: undefined,   // 펼친 공지(undefined = 처음에는 가장 최근 공지, null = 모두 접음)
-    noticeLimit: 3,
+    noticeLimit: 5,
   };
 
   // ------------------------------------------------------------------
@@ -452,7 +452,7 @@
   function renderNotConfigured() {
     view(h('div', { class: 'login' },
       h('div', { class: 'login-head' },
-        h('img', { class: 'login-logo', src: 'icons/mark.svg?v=44', alt: '' }),
+        h('img', { class: 'login-logo', src: 'icons/mark.svg?v=45', alt: '' }),
         h('h1', null, '글로리아 출석')),
       h('div', { class: 'card' },
         h('h2', null, '서버 연결 설정이 필요합니다'),
@@ -502,7 +502,7 @@
 
     view(h('div', { class: 'login' },
       h('div', { class: 'login-head' },
-        h('img', { class: 'login-logo', src: 'icons/mark.svg?v=44', alt: '' }),
+        h('img', { class: 'login-logo', src: 'icons/mark.svg?v=45', alt: '' }),
         h('h1', null, '글로리아 찬양대'),
         h('div', { class: 'muted' }, '세한교회 · 출석체크')),
       h('form', { class: 'card', onsubmit: submit },
@@ -1413,8 +1413,8 @@
   // ------------------------------------------------------------------
   // 말씀 첫 화면 (성경구절 · 설교 요약 · 공지사항)
   // ------------------------------------------------------------------
-  const CHURCH = 'icons/church.png?v=44';
-  function resetWord() { S.wordDate = null; S.notices = null; S.noticeOpen = undefined; S.noticeLimit = 3; }
+  const CHURCH = 'icons/church.png?v=45';
+  function resetWord() { S.wordDate = null; S.notices = null; S.noticeOpen = undefined; S.noticeLimit = 5; }
   const fmtDateKo = (s) => { const d = parseYmd(s); return `${d.getMonth() + 1}월 ${d.getDate()}일 (${WEEK[d.getDay()]})`; };
 
   // 웹에디터 글은 HTML이 아니라 문단 목록으로 저장: [{ t: 'p'|'h'|'li', s: [[글, 굵게], …] }]

@@ -1,17 +1,17 @@
 // 서비스 워커: 앱 화면 파일만 캐시해서 빠르게 열리도록 함.
 // 출석 데이터(Supabase API)는 절대 캐시하지 않음.
-const CACHE = 'gloria-shell-v45';
+const CACHE = 'gloria-shell-v46';
 const SHELL = [
   './',
   './index.html',
-  './style.css?v=44',
-  './app.js?v=44',
-  './config.js?v=44',
-  './manifest.webmanifest?v=44',
-  './icons/icon.svg?v=44',
-  './icons/mark.svg?v=44',
-  './icons/icon-192.png?v=44',
-  './icons/church.png?v=44',
+  './style.css?v=45',
+  './app.js?v=45',
+  './config.js?v=45',
+  './manifest.webmanifest?v=45',
+  './icons/icon.svg?v=45',
+  './icons/mark.svg?v=45',
+  './icons/icon-192.png?v=45',
+  './icons/church.png?v=45',
 ];
 
 self.addEventListener('install', (e) => {

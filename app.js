@@ -1147,7 +1147,8 @@
         h('button', { type: 'button', class: 'player-close', 'aria-label': '닫기', onclick: close }, '✕ 닫기')),
       h('div', { class: 'player-frame' + (page ? ' page' : '') },
         h('iframe', {
-          src, title, allow: 'autoplay; encrypted-media; picture-in-picture; fullscreen',
+          // '*' 필요: 중앙아트는 휴대폰에서 m. 주소로 넘어가는데, 주소가 바뀌면 처음 주소에만 준 전체화면 권한이 사라짐
+          src, title, allow: 'autoplay *; encrypted-media *; picture-in-picture *; fullscreen *',
           allowfullscreen: true, referrerpolicy: 'strict-origin-when-cross-origin',
           // 재생 상태를 알려 달라고 요청
           onload: (e) => {
